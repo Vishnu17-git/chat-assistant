@@ -3,13 +3,20 @@ import { expandQuestionWithTypesense } from "./typesense_service.js";
 
 type OpenRouterMessage = { role: "system" | "user"; content: string };
 type OpenRouterResponse = {
+  model?: string;
+  finish_reason?: string;
   choices?: Array<{
-    message?: { content?: string | Array<{ type?: string; text?: string }> | null };
+    finish_reason?: string | null;
+    native_finish_reason?: string | null;
+    message?: {
+      content?: string | Array<{ type?: string; text?: string }> | null;
+      refusal?: string | null;
+    };
   }>;
-  error?: { message?: string };
+  error?: { message?: string; code?: string | number };
 };
 
-async function openRouterChat(messages: OpenRouterMessage[], maxTokens: number, jsonMode = false): Promise<string> {
+async function openRouterChat(messages: OpenRouterMessage[], maxTokens: number, allowEmpty = false): Promise<string> {
   let response: Response;
   try {
     const baseUrl = env.openRouterBaseUrl.replace(/\/+$/, "");
@@ -27,7 +34,11 @@ async function openRouterChat(messages: OpenRouterMessage[], maxTokens: number, 
         messages,
         temperature: 0,
         max_tokens: maxTokens,
-        ...(jsonMode ? { response_format: { type: "json_object" } } : {}),
+        // These classification and answer prompts need concise visible output;
+        // disable reasoning so it cannot consume the completion budget.
+        reasoning: { effort: "none" },
+        // JSON planning is enforced by the prompt; the configured model does
+        // not support OpenAI's response_format option.
       }),
       signal: AbortSignal.timeout(60_000),
     });
@@ -36,7 +47,15 @@ async function openRouterChat(messages: OpenRouterMessage[], maxTokens: number, 
     throw new Error(`OpenRouter request failed: ${message}`);
   }
 
-  const payload = await response.json().catch(() => ({})) as OpenRouterResponse;
+  const rawPayload = await response.text();
+  let payload: OpenRouterResponse = {};
+  try {
+    payload = JSON.parse(rawPayload) as OpenRouterResponse;
+  } catch {
+    if (!response.ok) {
+      throw new Error(`OpenRouter returned HTTP ${response.status}${rawPayload.trim() ? `: ${rawPayload.slice(0, 300)}` : " with an empty response body."}`);
+    }
+  }
   if (!response.ok) throw new Error(payload.error?.message || `OpenRouter returned HTTP ${response.status}.`);
 
   const content = payload.choices?.[0]?.message?.content;
@@ -45,19 +64,25 @@ async function openRouterChat(messages: OpenRouterMessage[], maxTokens: number, 
     : Array.isArray(content)
       ? content.map((part) => part.text ?? "").join("")
       : "";
-  if (!text.trim()) throw new Error("OpenRouter returned an empty response.");
+  if (!text.trim()) {
+    const choice = payload.choices?.[0];
+    const reason = choice?.native_finish_reason || choice?.finish_reason || payload.finish_reason || "unknown";
+    const refusal = choice?.message?.refusal;
+    if (allowEmpty && reason === "stop") return "";
+    throw new Error(`OpenRouter returned no text (finish reason: ${reason}${payload.model ? `, model: ${payload.model}` : `, configured model: ${env.openRouterModel}`}${refusal ? `, refusal: ${refusal}` : ""}).`);
+  }
   return text.trim();
 }
 
 async function generateModelContent(input: {
   contents: string;
   config: { systemInstruction: string };
-  jsonMode?: boolean;
+  allowEmpty?: boolean;
 }): Promise<{ text: string }> {
   const text = await openRouterChat([
     { role: "system", content: input.config.systemInstruction },
     { role: "user", content: input.contents },
-  ], 2000, input.jsonMode);
+  ], 4096, input.allowEmpty);
   return { text };
 }
 
@@ -80,7 +105,6 @@ export async function planOverallQuestion(question: string): Promise<OverallQuer
 
   const response = await generateModelContent({
     contents: `Analyze this user question and classify the sources needed:\n${expandedQuestion}`,
-    jsonMode: true,
     config: {
       systemInstruction: `
 You are an intelligent query classifier and SQL generator for an assistant that has access to two sources:
@@ -90,10 +114,15 @@ Tables and columns:
 - users(id, email, password_digest, username, primary_phone, reset_password_token, reset_password_sent_at, allow_password_change, confirmation_token, confirmed_at, confirmation_sent_at, unconfirmed_email, created_at, updated_at, default_company_id, status, title, email_confirmed, first_name, last_name, phone_country_code, fintech_id, middle_name, dob, kyc_status, last_login_date, last_login_ip, last_login_device, person_id, step, page_name, onboarding_status, gender, email_otp_verified, email_otp_verified_date_time, person_type, is_ems_user, "2FA", "2FA_method", no_of_login_attempts, user_account_access_type, user_account_type, azure_id, is_default_company, show_to_organization, dark_theme, keycloak_id, country_code, is_password_set)
 - transactions(id, user_id, company_id, sender_account_id, receiver_account_id, beneficiary_id, tranx_account_id, transfer_mode, payment_id, ourparty_account_number, ourparty_account_name, counterparty_account_number, counterparty_account_name, status, currency, transaction_type, amount, transaction_account_fee, remaining_balance, description, transaction_date, transaction_id, inserted_date, posting_date, transaction_filing_no, recipient_currency, transaction_ref_no, payment_category, purpose_code, beneficiary_name, purpose_code_description, credit_value_date, credit_exec_date, notes, payment_event_status, beneficiary_bank_identifier, beneficiary_bank_name, beneficiary_bank_address_1, beneficiary_bank_address_2, beneficiary_bank_address_3, beneficiary_bank_country_code, correspondent_bic, synced, failed_reason, failure_code, updated_from, source_system, created_at, updated_at, created_by, updated_by, beneficiary_payment_id, transaction_type_code, notification_type_code, payment_type_code, user_payment_reference, account_reservation_id, transfer_id, lulu_transaction_ref_number, lulu_state, lulu_sub_state, ruya_transaction_id, ruya_transaction_type, ruya_transaction_status, lmb_transaction_ref_number, sender_fx_rate, receiver_fx_rate, commission_fee, tax_fee, bill_of_lading, total_payin_amount, is_refunded, account_transaction_id, generate_payment_id, ruya_transaction_ref_number, transaction_category, display_amount)
 - companies(id, name, created_at, updated_at, parent_id, registration_no, address, office_no, gst_no, tan_no, series, city_id, pincode, primary_contact_name, primary_email, primary_phone, data, enabled, mo_id, customer_id, outlet_id, other_id1, other_id2, city, state, country, auto_currency_enabled, kyb_completed, is_active, fiscal_year, currency_id, primary_contact_email, reject_reason, time_zone_id, country_isd_code, time_format, custom_price_plan, fintech_id, trade_license, kyc_id, created_by_staff_id, maintenance_mode, masking_timeout, mohre_id, mohre_emirate_id, ecrn, executive_access_status, issuing_authority, classification, business_plan, is_existing)
+- beneficiary_payees(id, company_id, user_id, status, account_transfer_mode_type, recipient_type, account_id, first_name, middle_name, last_name, nick_name, email, primary_contact, phone_country_code, recipient_group_id, counterparty_relationship, nationality, country_of_birth, gender, external_template_id, identification_type_code, identification_type_code_value, beneficiary_country, beneficiary_address_one, beneficiary_address_two, beneficiary_city, beneficiary_state, beneficiary_zipcode, beneficiary_address_type, is_active, created_by, updated_by, created_at, updated_at, ecrn)
+- beneficiary_bankdetails(id, beneficiary_payee_id, recipient_group_id, external_account_id, account_number, currency_code, iban, bank_code_type, bank_code, bank_name, bank_city, bank_country, bic_code, swift_code, routing_number, account_type, bank_branch, status, created_at, updated_at, created_by, updated_by, is_active, intermediary_bank_country, intermediary_bank_swift_code, company_id, agent_id, agent_branch_id, branch_code, bc_number, transfer_mode)
 
 Relationships:
 - users.default_company_id references companies.id
 - transactions.company_id references companies.id
+- beneficiary_payees.company_id references companies.id
+- beneficiary_bankdetails.company_id references companies.id
+- beneficiary_bankdetails.beneficiary_payee_id references beneficiary_payees.id
 - transactions.user_id references users.id
 
 SOURCE 2: Configured webpage link in MCP server
@@ -110,10 +139,19 @@ Determine which source(s) are required to answer the question:
 SQL rules (when "database" is in sources):
 - Generate exactly one read-only SELECT statement using only the specified tables and columns.
 - Join tables only when needed using the relationships above.
+- When joining tables, qualify column references with their table alias or table name. Never leave an ambiguous id column unqualified.
+- When joining a table's company_id or default_company_id to companies.id, cast both sides to text (for example, t.company_id::text = c.id::text) because their PostgreSQL types may differ.
 - For company names or text search, use ILIKE '%term%'.
 - Treat amount columns as AED currency.
 - Quote columns "2FA" or "2FA_method" when used.
+- Match date and time output to the level the user asks for; do not return a full timestamp when they ask only for a year, month, date, or time.
+- Use valid PostgreSQL syntax; write COUNT(*) with no backslash before the asterisk.
+- For year-level results or grouping, use EXTRACT(YEAR FROM timestamp_column)::int and label it year.
+- For month-level results or grouping, use TO_CHAR(DATE_TRUNC('month', timestamp_column), 'YYYY-MM') and label it month. Use 'Mon YYYY' only when the user asks for month names.
+- For date-only results, cast the timestamp column to DATE. For time-only results, cast it to TIME.
+- When grouping by year or month, group by the same year/month expression used in SELECT and order chronologically by that expression. Do not include extra timestamp parts in the displayed grouping label.
 - Do not include a semicolon, SQL comments, markdown, or explanatory text in sql.
+- Do not use positional SQL parameters such as $1; the backend reserves its parameter for the selected company ID.
 - Do not add LIMIT unless requested.
 - Never expose password_digest or auth tokens.
 
@@ -158,7 +196,9 @@ function parseOverallPlan(text: string): OverallQueryPlan {
     }
   }
 
-  let sql = typeof obj.sql === "string" && obj.sql.trim() ? obj.sql.trim() : null;
+  let sql = typeof obj.sql === "string" && obj.sql.trim()
+    ? obj.sql.trim().replace(/\\\*/g, "*").replace(/;\s*$/, "")
+    : null;
   if (!sources.includes("database")) {
     sql = null;
   }
@@ -247,6 +287,7 @@ export async function generateOverallAnswer(input: {
 
   const response = await generateModelContent({
     contents: JSON.stringify(contentsPayload, null, 2),
+    allowEmpty: true,
     config: {
       systemInstruction: `
 You are an intelligent data assistant. Your job is to provide ONE direct and well-structured answer to the user's question using the provided data.
@@ -258,23 +299,20 @@ Guidelines:
 - Do not mention phrases like "according to the database", "from the database", "the API response shows", "the database shows", "according to the API", "database results", or any internal source labels. Deliver only the direct answer/message.
 - If database results are provided, use them to answer the question.
 - If data from the webpage / rates link is provided, use it to accurately answer the question.
+- If the provided data contains no result matching the user's request, return an empty response.
 - When both sources are requested, answer only with the relevant live rate or webpage information. The application displays database rows separately in a table.
  - Present numbers, currencies, rates, and lists clearly and readably (using markdown bullet points or bold text where helpful).
 - Do not add meta-disclaimers like "The database lacks..." or "The webpage does not mention..." unless the user specifically asked to compare both sources.
-- If the database query or webpage returns no matching records, state clearly and politely that no matching data was found.
 - Never invent facts or make assumptions beyond the provided data.
 `,
     },
   });
 
-  const answer = response.text?.trim();
-  if (!answer) throw new Error("OpenRouter returned an empty answer.");
-  return answer;
+  return response.text.trim();
 }
 
 function validateSelect(sql: string): void {
   const normalized = sql.trim();
-  console.log("openrouter generated:",normalized);
   if (!/^SELECT\b/i.test(normalized) || normalized.includes(";")) {
     throw new Error("The model did not return a single SELECT query.");
   }

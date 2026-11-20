@@ -15,16 +15,17 @@ async function connect(): Promise<void> {
 export type OverallQueryResult = {
   answer: string;
   normalizedText: string;
+  webpageUsed?: boolean;
   databaseRows?: unknown[];
 };
 
-export async function askDatabaseAndWebThroughMcp(question: string): Promise<OverallQueryResult> {
+export async function askDatabaseAndWebThroughMcp(question: string, companyId: string): Promise<OverallQueryResult> {
   connectPromise ??= connect();
   await connectPromise;
 
   const result = await client.callTool({
     name: "ask_database_and_web",
-    arguments: { question },
+    arguments: { question, companyId },
   });
   const textResult = result.content.find((part) => part.type === "text");
   if (result.isError || textResult?.type !== "text") {
@@ -32,7 +33,7 @@ export async function askDatabaseAndWebThroughMcp(question: string): Promise<Ove
   }
 
   try {
-    const parsed = JSON.parse(textResult.text) as { answer?: unknown; normalizedText?: unknown; databaseRows?: unknown };
+    const parsed = JSON.parse(textResult.text) as { answer?: unknown; normalizedText?: unknown; webpageUsed?: unknown; databaseRows?: unknown };
     if (parsed && typeof parsed.answer === "string") {
       return {
         answer: parsed.answer,
@@ -40,6 +41,7 @@ export async function askDatabaseAndWebThroughMcp(question: string): Promise<Ove
           typeof parsed.normalizedText === "string"
             ? parsed.normalizedText
             : normalizeText(parsed.answer),
+        ...(typeof parsed.webpageUsed === "boolean" ? { webpageUsed: parsed.webpageUsed } : {}),
         ...(Array.isArray(parsed.databaseRows) ? { databaseRows: parsed.databaseRows } : {}),
       };
     }
