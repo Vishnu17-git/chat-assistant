@@ -34,30 +34,23 @@ export async function saveSearchHistory(question: string, responseBody: unknown)
   return result.rows[0];
 }
 
-export async function getSearchHistory(limit = 20): Promise<SearchHistoryItem[]> {
+export async function getSearchHistory(limit: number, companyId: string): Promise<SearchHistoryItem[]> {
   const result = await pool.query<SearchHistoryItem>(
     `SELECT id::text AS id, question, response, created_at AS "createdAt"
      FROM public.ask_data_query_history
+     WHERE response->>'companyId' = $2
      ORDER BY created_at DESC, id DESC
      LIMIT $1`,
-    [limit],
+    [limit, companyId],
   );
   return result.rows;
 }
 
-export async function clearSearchHistory(): Promise<void> {
-  await pool.query("DELETE FROM public.ask_data_query_history");
+export async function clearSearchHistory(companyId: string): Promise<void> {
+  await pool.query("DELETE FROM public.ask_data_query_history WHERE response->>'companyId' = $1", [companyId]);
 }
 
-export async function runReadOnlyQuery(sql: string) {
-  return runQuery(pool, sql);
-}
-
-async function runQuery(
-  pool: Pool,
-  sql: string,
-  values: unknown[] = [],
-) {
+export async function runReadOnlyQuery(sql: string, values: unknown[] = []) {
   const client = await pool.connect();
 
   try {

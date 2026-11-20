@@ -1,8 +1,18 @@
 import { Router, type Request, type Response } from "express";
 import { askDatabaseAndWebThroughMcp } from "../mcp/mcp_client.js";
-import { clearSearchHistory, getSearchHistory, saveSearchHistory } from "../services/database_service.js";
+import { clearSearchHistory, getSearchHistory, runReadOnlyQuery, saveSearchHistory } from "../services/database_service.js";
 
 export const queryRouter = Router();
+
+queryRouter.get("/companies", async (_request: Request, response: Response) => {
+  try {
+    const companies = await runReadOnlyQuery("SELECT id, name FROM companies WHERE name IS NOT NULL ORDER BY name");
+    response.json({ companies });
+  } catch (error) {
+    console.error("Could not search companies:", error);
+    response.status(500).json({ error: "Could not load company names from PostgreSQL." });
+  }
+});
 
 function formatDatabaseRows(rows: unknown[]): string {
   if (rows.length === 0) return "The query returned no rows.";
@@ -19,9 +29,19 @@ function formatDatabaseRows(rows: unknown[]): string {
   return rows.map((row) => typeof row === "string" ? row : JSON.stringify(row)).join("\n");
 }
 
-queryRouter.get("/history", async (_request: Request, response: Response) => {
+async function companyExists(companyId: string): Promise<boolean> {
+  const rows = await runReadOnlyQuery("SELECT id FROM companies WHERE id = $1", [companyId]);
+  return rows.length > 0;
+}
+
+queryRouter.get("/history/:companyId", async (request: Request, response: Response) => {
   try {
-    const savedHistory = await getSearchHistory();
+    const companyId = String(request.params.companyId);
+    if (!(await companyExists(companyId))) {
+      response.status(404).json({ error: "Company not found." });
+      return;
+    }
+    const savedHistory = await getSearchHistory(20, companyId);
     const history = savedHistory.map((entry) => {
       const savedResponse = Array.isArray(entry.response)
         ? { rows: entry.response }
@@ -43,6 +63,9 @@ queryRouter.get("/history", async (_request: Request, response: Response) => {
         ...savedResponse,
         answer: savedAnswer,
         ...(legacyRows ? { databaseRows: legacyRows } : {}),
+        webpageAnswer: typeof responseFields.webpageAnswer === "string"
+          ? responseFields.webpageAnswer
+          : "",
         normalizedText: typeof responseFields.normalizedText === "string" && responseFields.normalizedText.trim()
           ? responseFields.normalizedText
           : savedAnswer,
@@ -56,9 +79,14 @@ queryRouter.get("/history", async (_request: Request, response: Response) => {
   }
 });
 
-queryRouter.delete("/history", async (_request: Request, response: Response) => {
+queryRouter.delete("/history/:companyId", async (request: Request, response: Response) => {
   try {
-    await clearSearchHistory();
+    const companyId = String(request.params.companyId);
+    if (!(await companyExists(companyId))) {
+      response.status(404).json({ error: "Company not found." });
+      return;
+    }
+    await clearSearchHistory(companyId);
     response.json({ cleared: true });
   } catch (error) {
     console.error("Could not clear query history:", error);
@@ -123,8 +151,9 @@ function publicErrorMessage(error: unknown): string {
   return details.message?.trim() || `The request failed${details.code ? ` (${details.code})` : ""}.`;
 }
 
-queryRouter.post("/", async (request: Request, response: Response) => {
+queryRouter.post("/:companyId", async (request: Request, response: Response) => {
   const question: unknown = request.body?.question;
+  const companyId = String(request.params.companyId);
 
   if (typeof question !== "string" || question.trim().length === 0) {
     response.status(400).json({ error: "Enter a question." });
@@ -137,8 +166,32 @@ queryRouter.post("/", async (request: Request, response: Response) => {
   }
 
   try {
-    const { answer, normalizedText, databaseRows } = await askDatabaseAndWebThroughMcp(question.trim());
-    const resultBody = { answer, normalizedText, ...(databaseRows ? { databaseRows } : {}) };
+    const companyRows = await runReadOnlyQuery("SELECT id, name FROM companies WHERE id = $1", [companyId]);
+    if (companyRows.length === 0) {
+      response.status(404).json({ error: "Company not found." });
+      return;
+    }
+    const company = companyRows[0] as { id: string; name: string };
+    const mentionedCompanies = await runReadOnlyQuery(
+      `SELECT id, name FROM companies
+       WHERE name IS NOT NULL
+         AND POSITION(LOWER(name) IN LOWER($1)) > 0
+         AND id <> $2`,
+      [question.trim(), companyId],
+    );
+    if (mentionedCompanies.length > 0) {
+      response.status(403).json({ error: "No access" });
+      return;
+    }
+    const scopedQuestion = `Selected company: ${JSON.stringify(company.name)}. User question: ${question.trim()}`;
+    const { answer, normalizedText, webpageUsed, databaseRows } = await askDatabaseAndWebThroughMcp(scopedQuestion, companyId);
+    const resultBody = {
+      answer,
+      normalizedText,
+      companyId,
+      webpageUsed,
+      ...(databaseRows ? { databaseRows, webpageAnswer: answer } : {}),
+    };
 
     try {
       const savedEntry = await saveSearchHistory(question.trim(), resultBody);
@@ -155,6 +208,10 @@ queryRouter.post("/", async (request: Request, response: Response) => {
     }
   } catch (error) {
     console.error("Query request failed:", error);
+    if (error instanceof Error && error.message === "No access") {
+      response.status(403).json({ error: "No access" });
+      return;
+    }
     if (error instanceof Error && error.message === "Irrelevant question") {
       response.status(400).json({ error: "Irrelevant question" });
       return;
