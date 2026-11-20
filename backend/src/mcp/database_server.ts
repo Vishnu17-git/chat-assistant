@@ -121,18 +121,22 @@ function scopeQueryToCompany(sql: string): string {
     return scopeQueryToCompany(outerSql).replace(marker, scopedNestedSql);
   }
 
-  const sourcePattern = /\b(FROM|JOIN)\s+(?:public\.)?(users|transactions|companies)(?:\s+(?:AS\s+)?([a-zA-Z_][\w]*))?/gi;
+  const sourcePattern = /\b(FROM|JOIN)\s+(?:public\.)?(users|transactions|companies|beneficiary_payees|beneficiary_bankdetails)(?:\s+(?:AS\s+)?([a-zA-Z_][\w]*))?/gi;
   const reserved = new Set(["where", "join", "left", "right", "inner", "outer", "full", "cross", "on", "group", "order", "limit", "offset", "having"]);
   const scopes: string[] = [];
   const sourceAliases: string[] = [];
+  const sources: Array<{ table: string; alias: string }> = [];
   let match: RegExpExecArray | null;
   while ((match = sourcePattern.exec(normalized)) !== null) {
     const table = match[2].toLowerCase();
     const possibleAlias = match[3]?.toLowerCase();
     const alias = possibleAlias && !reserved.has(possibleAlias) ? match[3] : match[2];
     sourceAliases.push(alias);
-    const column = table === "companies" ? "id" : table === "transactions" ? "company_id" : "default_company_id";
-    scopes.push(`${alias}.${column} = $1`);
+    sources.push({ table, alias });
+    const column = table === "companies" ? "id" : table === "users" ? "default_company_id" : "company_id";
+    scopes.push(table === "companies"
+      ? `${alias}.${column}::text = $1::text`
+      : `${alias}.${column} = $1::uuid`);
   }
   if (scopes.length === 0) throw new Error("The generated query could not be safely limited to the selected company.");
 
@@ -144,7 +148,18 @@ function scopeQueryToCompany(sql: string): string {
   }
 
   const primaryAlias = sourceAliases[0];
-  const qualifiedSql = sourceAliases.length > 1 ? qualifyBareId(normalized, primaryAlias) : normalized;
+  let companyTypedSql = normalized;
+  for (const companySource of sources.filter((source) => source.table === "companies")) {
+    for (const source of sources.filter((item) => item.table !== "companies")) {
+      const column = source.table === "users" ? "default_company_id" : "company_id";
+      const companyId = `${escapeRegExp(companySource.alias)}\\.id`;
+      const rowCompanyId = `${escapeRegExp(source.alias)}\\.${column}`;
+      companyTypedSql = companyTypedSql
+        .replace(new RegExp(`\\b${rowCompanyId}\\s*=\\s*${companyId}\\b`, "gi"), `${source.alias}.${column}::text = ${companySource.alias}.id::text`)
+        .replace(new RegExp(`\\b${companyId}\\s*=\\s*${rowCompanyId}\\b`, "gi"), `${companySource.alias}.id::text = ${source.alias}.${column}::text`);
+    }
+  }
+  const qualifiedSql = sourceAliases.length > 1 ? qualifyBareId(companyTypedSql, primaryAlias) : companyTypedSql;
   const qualifiedWhereMatch = /\bWHERE\b/i.exec(qualifiedSql);
   if (qualifiedWhereMatch) {
     const whereStart = qualifiedWhereMatch.index + qualifiedWhereMatch[0].length;
@@ -159,6 +174,10 @@ function scopeQueryToCompany(sql: string): string {
   const insertAt = findTopLevelKeyword(qualifiedSql, "GROUP\\s+BY|ORDER\\s+BY|HAVING|LIMIT|OFFSET", qualifiedFromIndex + 4);
   const insertionPoint = insertAt < 0 ? qualifiedSql.length : insertAt;
   return `${qualifiedSql.slice(0, insertionPoint)} WHERE ${scopes.join(" AND ")} ${qualifiedSql.slice(insertionPoint)}`.trim();
+}
+
+function escapeRegExp(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }
 
 function findTopLevelKeyword(sql: string, keywordPattern: string, startAt = 0): number {

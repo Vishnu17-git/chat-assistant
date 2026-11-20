@@ -176,7 +176,7 @@ queryRouter.post("/:companyId", async (request: Request, response: Response) => 
       `SELECT id, name FROM companies
        WHERE name IS NOT NULL
          AND POSITION(LOWER(name) IN LOWER($1)) > 0
-         AND id <> $2`,
+         AND id::text <> $2::text`,
       [question.trim(), companyId],
     );
     if (mentionedCompanies.length > 0) {
