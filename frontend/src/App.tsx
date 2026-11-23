@@ -340,7 +340,6 @@ function App() {
                 ? entry.webpageUsed ? entry.webpageAnswer || "" : ""
                 : entry.normalizedText || entry.answer || "";
               const responseText = rawResponseText;
-              const hasDatabaseRows = Boolean(databaseRows?.length);
               const hasAssistantContent = Boolean(responseText.trim()) || databaseRows !== undefined;
               const createdAt = new Date(entry.createdAt);
               return (
@@ -372,7 +371,7 @@ function App() {
                       {databaseRows ? (
                         <>
                           {responseText.trim() && <AnswerContent text={responseText} />}
-                          {hasDatabaseRows && <DatabaseTable rows={databaseRows} />}
+                          <DatabaseTable rows={databaseRows} />
                         </>
                       ) : responseText ? (
                         <AnswerContent text={responseText} />

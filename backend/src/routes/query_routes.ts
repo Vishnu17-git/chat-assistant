@@ -2,7 +2,7 @@ import { Router, type Request, type Response } from "express";
 import { randomBytes, randomInt } from "node:crypto";
 import { askDatabaseAndWebThroughMcp } from "../mcp/mcp_client.js";
 import { extractDemoPaymentRequest } from "../services/openrouter_service.js";
-import { clearSearchHistory, deleteSearchHistoryItem, getSearchHistory, runReadOnlyQuery, saveSearchHistory, updateSearchHistoryItem } from "../services/database_service.js";
+import { clearSearchHistory, deleteSearchHistoryItem, getSearchHistory, recordCompanyQuery, runReadOnlyQuery, saveSearchHistory, updateSearchHistoryItem } from "../services/database_service.js";
 import { maskBankDetails } from "../utils/bank_details.js";
 
 export const queryRouter = Router();
@@ -190,6 +190,11 @@ queryRouter.put("/history/:companyId/:chatId", async (request: Request, response
       response.status(404).json({ error: "Chat not found." });
       return;
     }
+    try {
+      await recordCompanyQuery(companyId, cleanQuestion);
+    } catch (trackingError) {
+      console.error("Edited company query could not be recorded in chat_assist:", trackingError);
+    }
     response.json({
       historyEntry: {
         id: updated.id,
@@ -331,6 +336,12 @@ queryRouter.post("/:companyId", async (request: Request, response: Response) => 
     if (mentionedCompanies.length > 0) {
       response.status(403).json({ error: "No access" });
       return;
+    }
+
+    try {
+      await recordCompanyQuery(companyId, question.trim());
+    } catch (trackingError) {
+      console.error("Company query could not be recorded in chat_assist:", trackingError);
     }
 
     for (const [flowId, payment] of pendingDemoPayments) {
