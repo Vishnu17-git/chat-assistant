@@ -22,6 +22,14 @@ export async function initializeSearchHistory(): Promise<void> {
       created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
     )
   `);
+  await pool.query(`
+    CREATE TABLE IF NOT EXISTS public.chat_assist (
+      id BIGSERIAL PRIMARY KEY,
+      company_name TEXT NOT NULL,
+      company_queries TEXT NOT NULL,
+      created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    )
+  `);
 }
 
 export async function saveSearchHistory(question: string, responseBody: unknown): Promise<SearchHistoryItem> {
@@ -32,6 +40,21 @@ export async function saveSearchHistory(question: string, responseBody: unknown)
     [question, JSON.stringify(responseBody)],
   );
   return result.rows[0];
+}
+
+export async function recordCompanyQuery(companyId: string, question: string): Promise<void> {
+  const company = await pool.query<{ name: string }>(
+    "SELECT name FROM companies WHERE id::text = $1::text LIMIT 1",
+    [companyId],
+  );
+  const companyName = company.rows[0]?.name;
+  if (!companyName) throw new Error("The selected company has no name to record.");
+
+  await pool.query(
+    `INSERT INTO public.chat_assist (company_name, company_queries)
+     VALUES ($1, $2)`,
+    [companyName, question],
+  );
 }
 
 export async function getSearchHistory(limit: number, companyId: string): Promise<SearchHistoryItem[]> {

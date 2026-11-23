@@ -54,6 +54,31 @@ async function getSynonymRules(apiKey: string): Promise<Map<string, string>> {
   }
 
   if (!response.ok) {
+    if (response.status === 404) {
+      let createResponse: Response;
+      try {
+        createResponse = await fetch(url, {
+          method: "PUT",
+          headers: {
+            "X-TYPESENSE-API-KEY": apiKey,
+            "Content-Type": "application/json",
+          },
+          body: JSON.stringify({ items: [] }),
+          signal: AbortSignal.timeout(5000),
+        });
+      } catch (error) {
+        const message = error instanceof Error ? error.message : "connection failed";
+        throw new Error(`Typesense synonym set creation failed: ${message}`);
+      }
+      if (!createResponse.ok) {
+        throw new Error(`Typesense synonym set creation failed with HTTP ${createResponse.status}.`);
+      }
+
+      cachedRules = new Map();
+      cacheExpiresAt = Date.now() + 60_000;
+      console.info(`Created empty Typesense synonym set '${env.typesenseSynonymSet}'.`);
+      return cachedRules;
+    }
     throw new Error(
       `Typesense synonym lookup failed with HTTP ${response.status}. Check the server, API key, and synonym set '${env.typesenseSynonymSet}'.`,
     );
