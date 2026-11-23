@@ -1,8 +1,82 @@
 import { Router, type Request, type Response } from "express";
+import { randomBytes, randomInt } from "node:crypto";
 import { askDatabaseAndWebThroughMcp } from "../mcp/mcp_client.js";
-import { clearSearchHistory, getSearchHistory, runReadOnlyQuery, saveSearchHistory } from "../services/database_service.js";
+import { extractDemoPaymentRequest } from "../services/openrouter_service.js";
+import { clearSearchHistory, deleteSearchHistoryItem, getSearchHistory, runReadOnlyQuery, saveSearchHistory, updateSearchHistoryItem } from "../services/database_service.js";
+import { maskBankDetails } from "../utils/bank_details.js";
 
 export const queryRouter = Router();
+
+type PendingDemoPayment = {
+  companyId: string;
+  otp: string;
+  amount: string;
+  currency: string;
+  beneficiaryName: string;
+  expiresAt: number;
+  failedAttempts: number;
+};
+
+const pendingDemoPayments = new Map<string, PendingDemoPayment>();
+
+function isDemoPaymentRequest(question: string): boolean {
+  const hasPaymentVerb = /\b(send|transfer|pay|initiate)\b/i.test(question);
+  const mentionsPayment = /\b(payment|money|funds|beneficiary|account)\b/i.test(question);
+  const includesAmount = /\b\d+(?:[.,]\d{1,2})?\s*(?:[A-Z]{3}|AED|USD|EUR|GBP|INR)?\b/i.test(question);
+  return hasPaymentVerb && (mentionsPayment || includesAmount);
+}
+
+function isDemoPaymentConfirmation(question: string): boolean {
+  return /\b(confirm|verify|approve)\b/i.test(question) && /\b\d{4}\b/.test(question);
+}
+
+async function sendDemoPaymentReply(
+  response: Response,
+  question: string,
+  companyId: string,
+  answer: string,
+  options: {
+    historyAnswer?: string;
+    paymentFlowId?: string;
+    paymentFlowComplete?: boolean;
+    demoOtp?: string;
+    paymentDetails?: Record<string, unknown>;
+  } = {},
+): Promise<void> {
+  const resultBody = {
+    answer,
+    normalizedText: answer,
+    webpageUsed: false,
+    ...(options.paymentFlowId ? { paymentFlowId: options.paymentFlowId } : {}),
+    ...(options.paymentFlowComplete ? { paymentFlowComplete: true } : {}),
+    ...(options.demoOtp ? { demoOtp: options.demoOtp } : {}),
+    ...(options.paymentDetails ? { paymentDetails: options.paymentDetails } : {}),
+  };
+  try {
+    const historyAnswer = options.historyAnswer ?? answer;
+    const savedEntry = await saveSearchHistory(question, {
+      answer: historyAnswer,
+      normalizedText: historyAnswer,
+      companyId,
+      webpageUsed: false,
+    });
+    response.json({
+      ...resultBody,
+      historyEntry: {
+        id: savedEntry.id,
+        question: savedEntry.question,
+        answer: historyAnswer,
+        normalizedText: historyAnswer,
+        webpageUsed: false,
+        createdAt: savedEntry.createdAt,
+      },
+      historySaved: true,
+    });
+  } catch (historyError) {
+    console.error("Demo payment response could not be saved to history:", historyError);
+    response.json({ ...resultBody, historySaved: false });
+  }
+}
 
 queryRouter.get("/companies", async (_request: Request, response: Response) => {
   try {
@@ -43,11 +117,12 @@ queryRouter.get("/history/:companyId", async (request: Request, response: Respon
     }
     const savedHistory = await getSearchHistory(20, companyId);
     const history = savedHistory.map((entry) => {
-      const savedResponse = Array.isArray(entry.response)
+      const rawSavedResponse = Array.isArray(entry.response)
         ? { rows: entry.response }
         : entry.response && typeof entry.response === "object"
           ? entry.response
           : {};
+      const savedResponse = maskBankDetails(rawSavedResponse) as Record<string, unknown>;
       const responseFields = savedResponse as Record<string, unknown>;
       const legacyRows = Array.isArray(responseFields.rows) ? responseFields.rows : undefined;
       const savedAnswer = typeof responseFields.answer === "string" && responseFields.answer.trim()
@@ -76,6 +151,80 @@ queryRouter.get("/history/:companyId", async (request: Request, response: Respon
   } catch (error) {
     console.error("Could not load query history:", error);
     response.status(500).json({ error: "Could not load search history from PostgreSQL." });
+  }
+});
+
+queryRouter.put("/history/:companyId/:chatId", async (request: Request, response: Response) => {
+  const companyId = String(request.params.companyId);
+  const chatId = String(request.params.chatId);
+  const question: unknown = request.body?.question;
+
+  if (!/^\d+$/.test(chatId)) {
+    response.status(400).json({ error: "Invalid chat ID." });
+    return;
+  }
+  if (typeof question !== "string" || !question.trim() || question.length > 1000) {
+    response.status(400).json({ error: "Chat question must contain 1 to 1000 characters." });
+    return;
+  }
+
+  try {
+    const companyRows = await runReadOnlyQuery("SELECT id, name FROM companies WHERE id = $1", [companyId]);
+    if (companyRows.length === 0) {
+      response.status(404).json({ error: "Company not found." });
+      return;
+    }
+    const company = companyRows[0] as { id: string; name: string };
+    const cleanQuestion = question.trim();
+    const scopedQuestion = `Selected company: ${JSON.stringify(company.name)}. User question: ${cleanQuestion}`;
+    const { answer, normalizedText, webpageUsed, databaseRows } = await askDatabaseAndWebThroughMcp(scopedQuestion, companyId);
+    const responseBody = {
+      answer,
+      normalizedText,
+      webpageUsed,
+      companyId,
+      ...(databaseRows ? { databaseRows, webpageAnswer: answer } : {}),
+    };
+    const updated = await updateSearchHistoryItem(chatId, companyId, cleanQuestion, responseBody);
+    if (!updated) {
+      response.status(404).json({ error: "Chat not found." });
+      return;
+    }
+    response.json({
+      historyEntry: {
+        id: updated.id,
+        question: updated.question,
+        ...responseBody,
+        createdAt: updated.createdAt,
+      },
+    });
+  } catch (error) {
+    console.error("Could not update chat history item:", error);
+    response.status(500).json({ error: "Could not update this chat." });
+  }
+});
+
+queryRouter.delete("/history/:companyId/:chatId", async (request: Request, response: Response) => {
+  const companyId = String(request.params.companyId);
+  const chatId = String(request.params.chatId);
+  if (!/^\d+$/.test(chatId)) {
+    response.status(400).json({ error: "Invalid chat ID." });
+    return;
+  }
+
+  try {
+    if (!(await companyExists(companyId))) {
+      response.status(404).json({ error: "Company not found." });
+      return;
+    }
+    if (!(await deleteSearchHistoryItem(chatId, companyId))) {
+      response.status(404).json({ error: "Chat not found." });
+      return;
+    }
+    response.json({ deleted: true });
+  } catch (error) {
+    console.error("Could not delete chat history item:", error);
+    response.status(500).json({ error: "Could not delete this chat." });
   }
 });
 
@@ -183,18 +332,137 @@ queryRouter.post("/:companyId", async (request: Request, response: Response) => 
       response.status(403).json({ error: "No access" });
       return;
     }
+
+    for (const [flowId, payment] of pendingDemoPayments) {
+      if (payment.expiresAt <= Date.now()) pendingDemoPayments.delete(flowId);
+    }
+    const paymentFlowId = typeof request.body?.paymentFlowId === "string" ? request.body.paymentFlowId : "";
+    if (isDemoPaymentConfirmation(question.trim())) {
+      const pending = paymentFlowId ? pendingDemoPayments.get(paymentFlowId) : undefined;
+      if (!pending || pending.expiresAt <= Date.now()) {
+        if (paymentFlowId) pendingDemoPayments.delete(paymentFlowId);
+        await sendDemoPaymentReply(response, question.trim(), companyId, "There is no active demo payment to confirm. Start the payment request again.", { paymentFlowComplete: true });
+        return;
+      }
+      if (pending.companyId !== companyId) {
+        response.status(403).json({ error: "No access" });
+        return;
+      }
+      const enteredOtp = question.match(/\b\d{4}\b/)?.[0] ?? "";
+      if (enteredOtp !== pending.otp) {
+        pending.failedAttempts += 1;
+        if (pending.failedAttempts >= 3) {
+          pendingDemoPayments.delete(paymentFlowId);
+          await sendDemoPaymentReply(response, question.trim(), companyId, "That OTP was incorrect. This demo payment expired after three failed attempts; start again to request a new code.", { paymentFlowComplete: true });
+          return;
+        }
+        await sendDemoPaymentReply(response, question.trim(), companyId, `That OTP is incorrect. You have ${3 - pending.failedAttempts} attempts remaining.`, { paymentFlowId });
+        return;
+      }
+
+      pendingDemoPayments.delete(paymentFlowId);
+      const answer = `Demo payment confirmed for ${pending.beneficiaryName}: ${pending.amount} ${pending.currency}`;
+      await sendDemoPaymentReply(response, question.trim(), companyId, answer, { paymentFlowComplete: true });
+      return;
+    }
+
+    if (isDemoPaymentRequest(question.trim())) {
+      const details = await extractDemoPaymentRequest(question.trim());
+      if (!details.amount) {
+        await sendDemoPaymentReply(response, question.trim(), companyId, "What amount should I use for this demo payment?");
+        return;
+      }
+      if (details.criteria.length === 0) {
+        await sendDemoPaymentReply(response, question.trim(), companyId, "Please identify the beneficiary by a field and value, such as first name, last name, email, phone number, or account number.");
+        return;
+      }
+
+      const columns: Record<string, string> = {
+        beneficiary_name: "CONCAT_WS(' ', bp.first_name, bp.middle_name, bp.last_name, bp.nick_name)",
+        first_name: "bp.first_name", middle_name: "bp.middle_name", last_name: "bp.last_name",
+        nick_name: "bp.nick_name", email: "bp.email", primary_contact: "bp.primary_contact",
+        phone_country_code: "bp.phone_country_code", recipient_type: "bp.recipient_type",
+        account_id: "bp.account_id", ecrn: "bp.ecrn", external_template_id: "bp.external_template_id",
+        identification_type_code_value: "bp.identification_type_code_value", account_number: "bd.account_number",
+        iban: "bd.iban", currency_code: "bd.currency_code", bank_name: "bd.bank_name",
+        swift_code: "bd.swift_code", bic_code: "bd.bic_code", routing_number: "bd.routing_number",
+        branch_code: "bd.branch_code", bc_number: "bd.bc_number", transfer_mode: "bd.transfer_mode",
+      };
+      const values: unknown[] = [companyId];
+      const predicates = details.criteria.map(({ field, value }) => {
+        const column = columns[field];
+        if (!column) return "FALSE";
+        values.push(value);
+        return `POSITION(LOWER($${values.length}) IN LOWER(COALESCE(${column}::text, ''))) > 0`;
+      });
+      const query = `SELECT DISTINCT bp.id::text AS id, bp.first_name, bp.middle_name, bp.last_name, bp.nick_name,
+                            bd.account_number, bd.iban, bd.bank_name, bd.bic_code, bd.swift_code, bd.routing_number,
+                            bd.currency_code, bd.bank_country, bd.bank_branch, bd.transfer_mode
+                     FROM beneficiary_payees bp
+                     JOIN beneficiary_bankdetails bd ON bd.beneficiary_payee_id::text = bp.id::text
+                     WHERE bp.company_id::text = $1::text AND bd.company_id::text = $1::text
+                       AND (${predicates.join(" AND ")})`;
+      const matches = await runReadOnlyQuery(query, values) as Array<Record<string, unknown>>;
+      if (matches.length === 0) {
+        await sendDemoPaymentReply(response, question.trim(), companyId, "No data available for a beneficiary matching those details in the selected company.");
+        return;
+      }
+      if (matches.length > 1) {
+        await sendDemoPaymentReply(response, question.trim(), companyId, "More than one bank account matched. Add the beneficiary's account number or another identifying detail.");
+        return;
+      }
+
+      const beneficiary = matches[0];
+      const beneficiaryName = [beneficiary.first_name, beneficiary.middle_name, beneficiary.last_name]
+        .filter((part): part is string => typeof part === "string" && part.trim().length > 0)
+        .join(" ") || String(beneficiary.nick_name ?? "Beneficiary");
+      const currency = details.currency ?? "AED";
+      const otp = randomInt(0, 10_000).toString().padStart(4, "0");
+      const newFlowId = randomBytes(24).toString("hex");
+      pendingDemoPayments.set(newFlowId, {
+        companyId,
+        otp,
+        amount: details.amount,
+        currency,
+        beneficiaryName,
+        expiresAt: Date.now() + 5 * 60 * 1000,
+        failedAttempts: 0,
+      });
+      const answer = "Demo payment details are ready for review. No money has been sent. Enter the demo OTP on the review page to confirm.";
+      const paymentDetails = {
+        beneficiaryName,
+        amount: details.amount,
+        currency,
+        bankName: beneficiary.bank_name ?? "Not provided",
+        accountNumber: maskBankDetails({ account_number: beneficiary.account_number }).account_number ?? "Not provided",
+        iban: maskBankDetails({ iban: beneficiary.iban }).iban ?? "Not provided",
+        swiftCode: maskBankDetails({ swift_code: beneficiary.swift_code ?? beneficiary.bic_code }).swift_code ?? "Not provided",
+        routingNumber: maskBankDetails({ routing_number: beneficiary.routing_number }).routing_number ?? "Not provided",
+        bankCountry: beneficiary.bank_country ?? "Not provided",
+        bankBranch: beneficiary.bank_branch ?? "Not provided",
+        transferMode: beneficiary.transfer_mode ?? "Not provided",
+        matchedBy: details.criteria.map(({ field, value }) => `${field}: ${value}`).join(", "),
+      };
+      await sendDemoPaymentReply(response, question.trim(), companyId, answer, {
+        historyAnswer: `Demo payment prepared for ${beneficiaryName}, amount ${details.amount} ${currency}. No real payment was sent.`,
+        paymentFlowId: newFlowId,
+        demoOtp: otp,
+        paymentDetails,
+      });
+      return;
+    }
+
     const scopedQuestion = `Selected company: ${JSON.stringify(company.name)}. User question: ${question.trim()}`;
     const { answer, normalizedText, webpageUsed, databaseRows } = await askDatabaseAndWebThroughMcp(scopedQuestion, companyId);
     const resultBody = {
       answer,
       normalizedText,
-      companyId,
       webpageUsed,
       ...(databaseRows ? { databaseRows, webpageAnswer: answer } : {}),
     };
 
     try {
-      const savedEntry = await saveSearchHistory(question.trim(), resultBody);
+      const savedEntry = await saveSearchHistory(question.trim(), { ...resultBody, companyId });
       const historyEntry = {
         id: savedEntry.id,
         question: savedEntry.question,

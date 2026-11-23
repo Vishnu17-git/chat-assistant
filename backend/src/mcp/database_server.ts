@@ -7,6 +7,7 @@ import {
 import { runReadOnlyQuery } from "../services/database_service.js";
 import { fetchConfiguredWebpage } from "../services/webpage_service.js";
 import { normalizeText } from "../utils/text_normalizer.js";
+import { maskBankDetails } from "../utils/bank_details.js";
 
 export function createDatabaseMcpServer(): McpServer {
   const server = new McpServer({ name: "postgres-readonly", version: "1.0.0" });
@@ -41,7 +42,7 @@ export function createDatabaseMcpServer(): McpServer {
         const scopedSql = scopeQueryToCompany(plan.sql);
         tasks.push(
           runReadOnlyQuery(scopedSql, [companyId]).then((result) => {
-            rows = result;
+            rows = maskBankDetails(result);
           }),
         );
       }
@@ -134,9 +135,9 @@ function scopeQueryToCompany(sql: string): string {
     sourceAliases.push(alias);
     sources.push({ table, alias });
     const column = table === "companies" ? "id" : table === "users" ? "default_company_id" : "company_id";
-    scopes.push(table === "companies"
-      ? `${alias}.${column}::text = $1::text`
-      : `${alias}.${column} = $1::uuid`);
+    // Some deployments store company references as varchar while others use
+    // uuid. Comparing their text representations avoids a varchar = uuid error.
+    scopes.push(`${alias}.${column}::text = $1::text`);
   }
   if (scopes.length === 0) throw new Error("The generated query could not be safely limited to the selected company.");
 
@@ -159,6 +160,24 @@ function scopeQueryToCompany(sql: string): string {
         .replace(new RegExp(`\\b${companyId}\\s*=\\s*${rowCompanyId}\\b`, "gi"), `${companySource.alias}.id::text = ${source.alias}.${column}::text`);
     }
   }
+  for (const bankDetails of sources.filter((source) => source.table === "beneficiary_bankdetails")) {
+    for (const payee of sources.filter((source) => source.table === "beneficiary_payees")) {
+      const bankPayeeId = `${escapeRegExp(bankDetails.alias)}\\.beneficiary_payee_id`;
+      const payeeId = `${escapeRegExp(payee.alias)}\\.id`;
+      companyTypedSql = companyTypedSql
+        .replace(new RegExp(`\\b${bankPayeeId}\\s*=\\s*${payeeId}\\b`, "gi"), `${bankDetails.alias}.beneficiary_payee_id::text = ${payee.alias}.id::text`)
+        .replace(new RegExp(`\\b${payeeId}\\s*=\\s*${bankPayeeId}\\b`, "gi"), `${payee.alias}.id::text = ${bankDetails.alias}.beneficiary_payee_id::text`);
+    }
+  }
+  const uuidColumnNames = [
+    "id", "company_id", "user_id", "default_company_id", "beneficiary_id", "beneficiary_payee_id",
+    "sender_account_id", "receiver_account_id", "tranx_account_id", "created_by", "updated_by",
+  ];
+  const uuidColumnPattern = `(?:[a-zA-Z_][\\w]*\\.)?(?:${uuidColumnNames.join("|")})`;
+  companyTypedSql = companyTypedSql.replace(
+    new RegExp(`\\b(${uuidColumnPattern})\\s+(ILIKE|LIKE)\\b`, "gi"),
+    "$1::text $2",
+  );
   const qualifiedSql = sourceAliases.length > 1 ? qualifyBareId(companyTypedSql, primaryAlias) : companyTypedSql;
   const qualifiedWhereMatch = /\bWHERE\b/i.exec(qualifiedSql);
   if (qualifiedWhereMatch) {
@@ -208,7 +227,7 @@ function findTopLevelKeyword(sql: string, keywordPattern: string, startAt = 0): 
     if (index >= startAt && depth === 0) {
       const before = index === 0 ? " " : sql[index - 1];
       const match = sql.slice(index).match(pattern);
-      if (match && !/[\\w$]/.test(before)) return index;
+      if (match && !/[\w$]/.test(before)) return index;
     }
   }
   return -1;
