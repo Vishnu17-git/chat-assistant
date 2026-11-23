@@ -39,11 +39,37 @@ export async function getSearchHistory(limit: number, companyId: string): Promis
     `SELECT id::text AS id, question, response, created_at AS "createdAt"
      FROM public.ask_data_query_history
      WHERE response->>'companyId' = $2
-     ORDER BY created_at DESC, id DESC
+     ORDER BY created_at ASC, id ASC
      LIMIT $1`,
     [limit, companyId],
   );
   return result.rows;
+}
+
+export async function deleteSearchHistoryItem(id: string, companyId: string): Promise<boolean> {
+  const result = await pool.query(
+    `DELETE FROM public.ask_data_query_history
+     WHERE id = $1 AND response->>'companyId' = $2`,
+    [id, companyId],
+  );
+  return (result.rowCount ?? 0) > 0;
+}
+
+export async function updateSearchHistoryItem(
+  id: string,
+  companyId: string,
+  question: string,
+  responseBody: unknown,
+): Promise<SearchHistoryItem | undefined> {
+  const result = await pool.query<SearchHistoryItem>(
+    `UPDATE public.ask_data_query_history
+     SET question = $3,
+         response = $4::jsonb
+     WHERE id = $1 AND response->>'companyId' = $2
+     RETURNING id::text AS id, question, response, created_at AS "createdAt"`,
+    [id, companyId, question, JSON.stringify(responseBody)],
+  );
+  return result.rows[0];
 }
 
 export async function clearSearchHistory(companyId: string): Promise<void> {

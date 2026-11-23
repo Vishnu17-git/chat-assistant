@@ -37,7 +37,12 @@ function DatabaseTable({ rows }: { rows: unknown[] }) {
   const records = rows.map((row) => row && typeof row === "object" && !Array.isArray(row)
     ? row as Record<string, unknown>
     : { result: row });
-  const columns = [...new Set(records.flatMap((row) => Object.keys(row)))];
+  const isHiddenColumn = (column: string) => {
+    const normalized = column.replace(/[^a-z0-9]/gi, "").toLowerCase();
+    return normalized === "id" || normalized.endsWith("id") ||
+      ["createdat", "updatedat", "deletedat", "createdby", "updatedby", "deletedby"].includes(normalized);
+  };
+  const columns = [...new Set(records.flatMap((row) => Object.keys(row).filter((column) => !isHiddenColumn(column))))];
   const longTable = records.length > 6 || columns.length > 5;
   const shownRows = longTable ? records.slice(0, 4) : records;
   const renderTable = (tableRows: Record<string, unknown>[]) => (
@@ -85,6 +90,9 @@ function App() {
   const [notice, setNotice] = useState("");
   const [loading, setLoading] = useState(false);
   const [history, setHistory] = useState<HistoryEntry[]>([]);
+  const [editingChatId, setEditingChatId] = useState<string | null>(null);
+  const [editDraft, setEditDraft] = useState("");
+  const [chatActionBusyId, setChatActionBusyId] = useState<string | null>(null);
   const [companies, setCompanies] = useState<Company[]>([]);
   const [selectedCompany, setSelectedCompany] = useState<Company | null>(null);
   const [companiesLoading, setCompaniesLoading] = useState(true);
@@ -118,7 +126,7 @@ function App() {
         return data.history as HistoryEntry[];
       })
       .then((savedHistory) => {
-        if (isCurrent) setHistory(Array.isArray(savedHistory) ? savedHistory.reverse() : []);
+        if (isCurrent) setHistory(Array.isArray(savedHistory) ? savedHistory : []);
       })
       .catch(() => {
         if (isCurrent) setNotice("Could not load chat history.");
@@ -239,6 +247,51 @@ function App() {
     }
   }
 
+  async function updateChat(entry: HistoryEntry, question: string) {
+    if (!selectedCompany || !/^\d+$/.test(entry.id)) {
+      setNotice("This chat is not saved yet, so it cannot be edited.");
+      return false;
+    }
+    setChatActionBusyId(entry.id);
+    setNotice("");
+    try {
+      const response = await fetch(`/api/query/history/${encodeURIComponent(selectedCompany.id)}/${encodeURIComponent(entry.id)}`, {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ question }),
+      });
+      const data = await response.json();
+      if (!response.ok) throw new Error(data.error ?? "Could not update this chat.");
+      const updatedEntry = data.historyEntry as HistoryEntry;
+      setHistory((current) => current.map((item) => item.id === entry.id ? updatedEntry : item));
+      return true;
+    } catch (updateError) {
+      setNotice(updateError instanceof Error ? updateError.message : "Could not update this chat.");
+      return false;
+    } finally {
+      setChatActionBusyId(null);
+    }
+  }
+
+  async function handleDeleteChat(entry: HistoryEntry) {
+    if (!selectedCompany || !/^\d+$/.test(entry.id)) {
+      setNotice("This chat is not saved yet, so it cannot be deleted individually.");
+      return;
+    }
+    setChatActionBusyId(entry.id);
+    setNotice("");
+    try {
+      const response = await fetch(`/api/query/history/${encodeURIComponent(selectedCompany.id)}/${encodeURIComponent(entry.id)}`, { method: "DELETE" });
+      const data = await response.json();
+      if (!response.ok) throw new Error(data.error ?? "Could not delete this chat.");
+      setHistory((current) => current.filter((item) => item.id !== entry.id));
+    } catch (deleteError) {
+      setNotice(deleteError instanceof Error ? deleteError.message : "Could not delete this chat.");
+    } finally {
+      setChatActionBusyId(null);
+    }
+  }
+
   return (
     <main className="app">
       <header className="app-header">
@@ -247,7 +300,7 @@ function App() {
           <p className="eyebrow">{selectedCompany ? `ASSISTANT · ${selectedCompany.name}` : "ASSISTANT"}</p>
           <h1>Ask your data</h1>
         </div>
-        {selectedCompany && <button className="clear-history" type="button" onClick={() => { setSelectedCompany(null); setHistory([]); setPaymentFlowId(null); setPaymentReview(null); }}>
+        {selectedCompany && <button className="clear-history" type="button" onClick={() => { setSelectedCompany(null); setHistory([]); setPaymentFlowId(null); setPaymentReview(null); setEditingChatId(null); }}>
           Change company
         </button>}
         {selectedCompany && <button className="clear-history" type="button" onClick={handleClearHistory} disabled={history.length === 0}>
@@ -292,6 +345,21 @@ function App() {
               const createdAt = new Date(entry.createdAt);
               return (
                 <article className="conversation-turn" key={entry.id}>
+                  <div className="chat-actions">
+                    {editingChatId === entry.id ? (
+                      <div className="chat-edit-form">
+                        <input aria-label="Edit chat question" maxLength={1000} value={editDraft} onChange={(event) => setEditDraft(event.target.value)} />
+                        <button type="button" disabled={chatActionBusyId === entry.id || !editDraft.trim()} onClick={async () => {
+                          const saved = await updateChat(entry, editDraft.trim());
+                          if (saved) setEditingChatId(null);
+                        }}>Save</button>
+                        <button type="button" onClick={() => setEditingChatId(null)}>Cancel</button>
+                      </div>
+                    ) : <>
+                      <button type="button" disabled={chatActionBusyId === entry.id} onClick={() => { setEditDraft(entry.question); setEditingChatId(entry.id); }}>Edit question</button>
+                      <button type="button" className="delete-chat" disabled={chatActionBusyId === entry.id} onClick={() => { void handleDeleteChat(entry); }}>Delete</button>
+                    </>}
+                  </div>
                   <div className="message-row user-row">
                     <div className="message user-message">
                       <p className="message-copy">{entry.question}</p>

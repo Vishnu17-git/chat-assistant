@@ -7,6 +7,7 @@ import {
 import { runReadOnlyQuery } from "../services/database_service.js";
 import { fetchConfiguredWebpage } from "../services/webpage_service.js";
 import { normalizeText } from "../utils/text_normalizer.js";
+import { maskBankDetails } from "../utils/bank_details.js";
 
 export function createDatabaseMcpServer(): McpServer {
   const server = new McpServer({ name: "postgres-readonly", version: "1.0.0" });
@@ -41,7 +42,7 @@ export function createDatabaseMcpServer(): McpServer {
         const scopedSql = scopeQueryToCompany(plan.sql);
         tasks.push(
           runReadOnlyQuery(scopedSql, [companyId]).then((result) => {
-            rows = result;
+            rows = maskBankDetails(result);
           }),
         );
       }
@@ -134,9 +135,9 @@ function scopeQueryToCompany(sql: string): string {
     sourceAliases.push(alias);
     sources.push({ table, alias });
     const column = table === "companies" ? "id" : table === "users" ? "default_company_id" : "company_id";
-    scopes.push(table === "companies"
-      ? `${alias}.${column}::text = $1::text`
-      : `${alias}.${column} = $1::uuid`);
+    // Some deployments store company references as varchar while others use
+    // uuid. Comparing their text representations avoids a varchar = uuid error.
+    scopes.push(`${alias}.${column}::text = $1::text`);
   }
   if (scopes.length === 0) throw new Error("The generated query could not be safely limited to the selected company.");
 
@@ -226,7 +227,7 @@ function findTopLevelKeyword(sql: string, keywordPattern: string, startAt = 0): 
     if (index >= startAt && depth === 0) {
       const before = index === 0 ? " " : sql[index - 1];
       const match = sql.slice(index).match(pattern);
-      if (match && !/[\\w$]/.test(before)) return index;
+      if (match && !/[\w$]/.test(before)) return index;
     }
   }
   return -1;
