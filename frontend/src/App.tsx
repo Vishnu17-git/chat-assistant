@@ -89,6 +89,7 @@ function App() {
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
   const [loading, setLoading] = useState(false);
+  const [receiptUploading, setReceiptUploading] = useState(false);
   const [history, setHistory] = useState<HistoryEntry[]>([]);
   const [editingChatId, setEditingChatId] = useState<string | null>(null);
   const [editDraft, setEditDraft] = useState("");
@@ -188,6 +189,45 @@ function App() {
       setError(requestError instanceof Error ? requestError.message : "The request failed.");
     } finally {
       setLoading(false);
+    }
+  }
+
+  async function handleReceiptUpload(event: React.ChangeEvent<HTMLInputElement>) {
+    const file = event.target.files?.[0];
+    event.target.value = "";
+    if (!file) return;
+    if (!selectedCompany) {
+      setNotice("Choose a company before uploading a receipt.");
+      return;
+    }
+    if (!file.name.toLowerCase().endsWith(".pdf") || (file.type && file.type !== "application/pdf")) {
+      setNotice("Select a PDF bank receipt.");
+      return;
+    }
+    if (file.size === 0 || file.size > 10 * 1024 * 1024) {
+      setNotice("The PDF must be smaller than 10 MB.");
+      return;
+    }
+
+    setReceiptUploading(true);
+    setNotice("");
+    setError("");
+    try {
+      const response = await fetch(`/api/query/${encodeURIComponent(selectedCompany.id)}/bank-receipts`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/pdf",
+          "X-File-Name": encodeURIComponent(file.name),
+        },
+        body: file,
+      });
+      const data = await response.json();
+      if (!response.ok) throw new Error(data.error ?? "Could not upload the receipt.");
+      setNotice(`Uploaded ${file.name} for ${selectedCompany.name}.`);
+    } catch (uploadError) {
+      setNotice(uploadError instanceof Error ? uploadError.message : "Could not upload the receipt.");
+    } finally {
+      setReceiptUploading(false);
     }
   }
 
@@ -442,6 +482,11 @@ function App() {
       {(error || notice) && <p className={error ? "error" : "history-notice"} role={error ? "alert" : "status"}>{error || notice}</p>}
 
       <form className="composer" onSubmit={handleSubmit}>
+        <div className="receipt-upload-control">
+          <label htmlFor="bank-receipt-file">{receiptUploading ? "Uploading receipt..." : "Upload bank receipt PDF"}</label>
+          <input id="bank-receipt-file" type="file" accept="application/pdf,.pdf" onChange={handleReceiptUpload} disabled={receiptUploading} />
+          <span>PDF, up to 10 MB</span>
+        </div>
         <label className="sr-only" htmlFor="question">Your question</label>
         <textarea
           id="question"
