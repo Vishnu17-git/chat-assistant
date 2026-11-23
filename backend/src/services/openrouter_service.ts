@@ -195,6 +195,7 @@ Determine which source(s) are required to answer the question:
 
 SQL rules (when "database" is in sources):
 - Generate exactly one read-only SELECT statement using only the specified tables and columns.
+- The selected company name is descriptive context only, never a company ID. Do not compare a company name to id, company_id, or default_company_id. The backend applies the selected-company restriction separately.
 - Join tables only when needed using the relationships above.
 - When joining tables, qualify column references with their table alias or table name. Never leave an ambiguous id column unqualified.
 - When joining a table's company_id or default_company_id to companies.id, cast both sides to text (for example, t.company_id::text = c.id::text) because their PostgreSQL types may differ.
@@ -202,6 +203,7 @@ SQL rules (when "database" is in sources):
 - For company names or text search, use ILIKE '%term%'.
 - When using LIKE or ILIKE on a UUID column (such as id, company_id, user_id, or beneficiary_payee_id), cast the column to text first (column_name::text ILIKE '%term%').
 - Treat amount columns as AED currency.
+- Some numeric-looking columns may be stored as character varying. For AVG or SUM on a value that may be text (especially amount, fee, or balance columns), cast it to numeric first and treat empty strings as NULL. Example: AVG(NULLIF(BTRIM(t.amount::text), '')::numeric).
 - Quote columns "2FA" or "2FA_method" when used.
 - Match date and time output to the level the user asks for; do not return a full timestamp when they ask only for a year, month, date, or time.
 - Use valid PostgreSQL syntax; write COUNT(*) with no backslash before the asterisk.

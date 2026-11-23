@@ -1,0 +1,51 @@
+services:
+  typesense:
+    image: typesense/typesense:30.2
+    restart: unless-stopped
+    entrypoint: ["/bin/sh", "-c"]
+    command: ["exec /opt/typesense-server --data-dir=/data --api-key=$$TYPESENSE_API_KEY"]
+    environment:
+      TYPESENSE_API_KEY: ${TYPESENSE_API_KEY:-5002}
+    ports:
+      - "127.0.0.1:8108:8108"
+    volumes:
+      - typesense-data:/data
+
+  backend:
+    build:
+      context: .
+      dockerfile: backend/Dockerfile
+    env_file:
+      - backend/src/.env
+    environment:
+      NODE_ENV: production
+      PORT: "4000"
+      TYPESENSE_HOST: http://typesense:8108
+      TYPESENSE_API_KEY: ${TYPESENSE_API_KEY:-5002}
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    depends_on:
+      - typesense
+    healthcheck:
+      test:
+        - CMD
+        - node
+        - -e
+        - "fetch('http://127.0.0.1:4000/').then(r => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))"
+      interval: 15s
+      timeout: 4s
+      retries: 5
+      start_period: 10s
+
+  frontend:
+    build:
+      context: .
+      dockerfile: frontend/Dockerfile
+    ports:
+      - "8080:80"
+    depends_on:
+      backend:
+        condition: service_healthy
+
+volumes:
+  typesense-data:

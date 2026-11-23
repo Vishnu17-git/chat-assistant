@@ -104,7 +104,7 @@ function formatDatabaseRows(rows: unknown[]): string {
 }
 
 async function companyExists(companyId: string): Promise<boolean> {
-  const rows = await runReadOnlyQuery("SELECT id FROM companies WHERE id = $1", [companyId]);
+  const rows = await runReadOnlyQuery("SELECT id FROM companies WHERE id::text = $1::text", [companyId]);
   return rows.length > 0;
 }
 
@@ -169,7 +169,7 @@ queryRouter.put("/history/:companyId/:chatId", async (request: Request, response
   }
 
   try {
-    const companyRows = await runReadOnlyQuery("SELECT id, name FROM companies WHERE id = $1", [companyId]);
+    const companyRows = await runReadOnlyQuery("SELECT id, name FROM companies WHERE id::text = $1::text", [companyId]);
     if (companyRows.length === 0) {
       response.status(404).json({ error: "Company not found." });
       return;
