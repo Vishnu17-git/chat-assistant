@@ -92,6 +92,63 @@ export type OverallQueryPlan = {
   sql: string | null;
 };
 
+export type DemoPaymentRequest = {
+  amount: string | null;
+  currency: string | null;
+  criteria: Array<{ field: string; value: string }>;
+};
+
+const demoPaymentFields = new Set([
+  "beneficiary_name",
+  "first_name", "middle_name", "last_name", "nick_name", "email", "primary_contact",
+  "phone_country_code", "recipient_type", "account_id", "ecrn", "external_template_id",
+  "identification_type_code_value", "account_number", "iban", "currency_code", "bank_name",
+  "swift_code", "bic_code", "routing_number", "branch_code", "bc_number", "transfer_mode",
+]);
+
+export async function extractDemoPaymentRequest(question: string): Promise<DemoPaymentRequest> {
+  const empty: DemoPaymentRequest = { amount: null, currency: null, criteria: [] };
+  try {
+    const response = await generateModelContent({
+      contents: `Extract payment amount, currency, and beneficiary field/value criteria from this request:\n${question}`,
+      config: {
+        systemInstruction: `
+Extract only values explicitly stated by the user. Do not invent details. Allowed beneficiary fields: ${[...demoPaymentFields].join(", ")}.
+If a single person name follows wording such as "send 10 to Sonu" without a column being named, extract it as beneficiary_name. The query searches that name across first_name, middle_name, last_name, and nick_name.
+Return JSON only: {"amount":"125.50","currency":"AED","criteria":[{"field":"last_name","value":"Smith"}]}. Use null for missing amount or currency and an empty criteria array when no beneficiary identifier is stated. Amount must be the numeric amount only. Currency should be a three-letter code when stated.
+`,
+      },
+    });
+    const parsed = parseFirstJsonObject(response.text) as {
+      amount?: unknown;
+      currency?: unknown;
+      criteria?: unknown;
+    } | null;
+    if (!parsed) return empty;
+
+    const amountValue = typeof parsed.amount === "number" ? String(parsed.amount) : typeof parsed.amount === "string" ? parsed.amount.trim() : "";
+    const amount = /^\d+(?:\.\d{1,2})?$/.test(amountValue) && Number(amountValue) > 0 ? amountValue : null;
+    const rawCurrency = typeof parsed.currency === "string" ? parsed.currency.trim().toUpperCase() : "";
+    const currency = /^[A-Z]{3}$/.test(rawCurrency) ? rawCurrency : null;
+    const criteria: DemoPaymentRequest["criteria"] = [];
+    if (Array.isArray(parsed.criteria)) {
+      for (const item of parsed.criteria) {
+        if (!item || typeof item !== "object") continue;
+        const candidate = item as { field?: unknown; value?: unknown };
+        if (typeof candidate.field !== "string" || typeof candidate.value !== "string") continue;
+        const field = candidate.field.toLowerCase().trim();
+        const value = candidate.value.trim();
+        if (demoPaymentFields.has(field) && value && !criteria.some((entry) => entry.field === field && entry.value === value)) {
+          criteria.push({ field, value });
+        }
+      }
+    }
+    return { amount, currency, criteria };
+  } catch {
+    return empty;
+  }
+}
+
 export async function planOverallQuestion(question: string): Promise<OverallQueryPlan> {
   let expandedQuestion = question;
   try {
@@ -141,7 +198,9 @@ SQL rules (when "database" is in sources):
 - Join tables only when needed using the relationships above.
 - When joining tables, qualify column references with their table alias or table name. Never leave an ambiguous id column unqualified.
 - When joining a table's company_id or default_company_id to companies.id, cast both sides to text (for example, t.company_id::text = c.id::text) because their PostgreSQL types may differ.
+- When joining beneficiary_bankdetails to beneficiary_payees, compare beneficiary_payee_id and id as text (for example, bd.beneficiary_payee_id::text = bp.id::text) because their PostgreSQL types may differ.
 - For company names or text search, use ILIKE '%term%'.
+- When using LIKE or ILIKE on a UUID column (such as id, company_id, user_id, or beneficiary_payee_id), cast the column to text first (column_name::text ILIKE '%term%').
 - Treat amount columns as AED currency.
 - Quote columns "2FA" or "2FA_method" when used.
 - Match date and time output to the level the user asks for; do not return a full timestamp when they ask only for a year, month, date, or time.
@@ -299,7 +358,7 @@ Guidelines:
 - Do not mention phrases like "according to the database", "from the database", "the API response shows", "the database shows", "according to the API", "database results", or any internal source labels. Deliver only the direct answer/message.
 - If database results are provided, use them to answer the question.
 - If data from the webpage / rates link is provided, use it to accurately answer the question.
-- If the provided data contains no result matching the user's request, return an empty response.
+- If the provided data contains no result matching the user's request, return an not available response.
 - When both sources are requested, answer only with the relevant live rate or webpage information. The application displays database rows separately in a table.
  - Present numbers, currencies, rates, and lists clearly and readably (using markdown bullet points or bold text where helpful).
 - Do not add meta-disclaimers like "The database lacks..." or "The webpage does not mention..." unless the user specifically asked to compare both sources.

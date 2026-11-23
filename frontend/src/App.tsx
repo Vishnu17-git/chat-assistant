@@ -10,10 +10,13 @@ type HistoryEntry = {
   webpageAnswer?: string;
   databaseRows?: unknown[];
   rows?: unknown[];
+  paymentFlowId?: string;
+  paymentFlowComplete?: boolean;
   createdAt: string | number;
 };
 
 type Company = { id: string; name: string };
+type PaymentReview = { paymentFlowId: string; demoOtp: string; details: Record<string, unknown> };
 
 function AnswerContent({ text }: { text: string }) {
   const expandable = text.length > 520;
@@ -29,12 +32,8 @@ function AnswerContent({ text }: { text: string }) {
   );
 }
 
-function hasNoMatchingData(text: string): boolean {
-  return /^(?:there (?:is|are) no (?:matching )?(?:data|records|results)|no (?:matching )?(?:data|records|results) (?:was|were )?(?:found|available)|no results found)\b/i.test(text.trim());
-}
-
 function DatabaseTable({ rows }: { rows: unknown[] }) {
-  if (rows.length === 0) return null;
+  if (rows.length === 0) return <p className="table-empty">No data available.</p>;
   const records = rows.map((row) => row && typeof row === "object" && !Array.isArray(row)
     ? row as Record<string, unknown>
     : { result: row });
@@ -89,6 +88,10 @@ function App() {
   const [companies, setCompanies] = useState<Company[]>([]);
   const [selectedCompany, setSelectedCompany] = useState<Company | null>(null);
   const [companiesLoading, setCompaniesLoading] = useState(true);
+  const [paymentFlowId, setPaymentFlowId] = useState<string | null>(null);
+  const [paymentReview, setPaymentReview] = useState<PaymentReview | null>(null);
+  const [paymentOtp, setPaymentOtp] = useState("");
+  const [paymentOtpError, setPaymentOtpError] = useState("");
   const messagesEndRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
@@ -125,7 +128,7 @@ function App() {
 
   useEffect(() => {
     messagesEndRef.current?.scrollIntoView({ behavior: "smooth", block: "end" });
-  }, [history, loading]);
+  }, [history, loading, paymentReview]);
 
   async function handleSubmit(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -141,11 +144,26 @@ function App() {
       const response = await fetch(`/api/query/${encodeURIComponent(selectedCompany.id)}`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ question: submittedQuestion }),
+        body: JSON.stringify({ question: submittedQuestion, ...(paymentFlowId ? { paymentFlowId } : {}) }),
       });
       const data = await response.json();
       if (!response.ok) throw new Error(data.error ?? `Request failed (${response.status}).`);
       const answer = typeof data.answer === "string" ? data.answer : "";
+      if (typeof data.paymentFlowId === "string") setPaymentFlowId(data.paymentFlowId);
+      if (data.paymentFlowComplete === true) setPaymentFlowId(null);
+      if (
+        typeof data.paymentFlowId === "string" &&
+        typeof data.demoOtp === "string" &&
+        data.paymentDetails && typeof data.paymentDetails === "object"
+      ) {
+        setPaymentReview({
+          paymentFlowId: data.paymentFlowId,
+          demoOtp: data.demoOtp,
+          details: data.paymentDetails as Record<string, unknown>,
+        });
+        setPaymentOtp("");
+        setPaymentOtpError("");
+      }
       const databaseRows = Array.isArray(data.databaseRows) ? data.databaseRows : undefined;
       const entry = data.historyEntry as HistoryEntry | undefined;
       setHistory((current) => [...current, entry ?? {
@@ -165,6 +183,47 @@ function App() {
     }
   }
 
+  async function handleConfirmPayment(event: React.FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (!selectedCompany || !paymentReview || loading) return;
+    const code = paymentOtp.trim();
+    if (!/^\d{4}$/.test(code)) {
+      setPaymentOtpError("Enter the four-digit OTP.");
+      return;
+    }
+
+    setLoading(true);
+    setPaymentOtpError("");
+    try {
+      const response = await fetch(`/api/query/${encodeURIComponent(selectedCompany.id)}`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ question: `confirm ${code}`, paymentFlowId: paymentReview.paymentFlowId }),
+      });
+      const data = await response.json();
+      if (!response.ok) throw new Error(data.error ?? `Request failed (${response.status}).`);
+      if (data.paymentFlowComplete === true) {
+        const answer = typeof data.answer === "string" ? data.answer : "The demo payment has been confirmed.";
+        setPaymentReview(null);
+        setPaymentFlowId(null);
+        setPaymentOtp("");
+        setHistory((current) => [...current, {
+          id: `local-${Date.now()}`,
+          question: "Confirm demo payment",
+          answer,
+          normalizedText: answer,
+          createdAt: new Date().toISOString(),
+        }].slice(-20));
+      } else {
+        setPaymentOtpError(typeof data.answer === "string" ? data.answer : "The OTP could not be verified.");
+      }
+    } catch (confirmError) {
+      setPaymentOtpError(confirmError instanceof Error ? confirmError.message : "The payment could not be confirmed.");
+    } finally {
+      setLoading(false);
+    }
+  }
+
   async function handleClearHistory() {
     setNotice("");
     try {
@@ -173,6 +232,8 @@ function App() {
       const data = await response.json();
       if (!response.ok) throw new Error(data.error ?? "Could not clear chat history.");
       setHistory([]);
+      setPaymentFlowId(null);
+      setPaymentReview(null);
     } catch (clearError) {
       setNotice(clearError instanceof Error ? clearError.message : "Could not clear chat history.");
     }
@@ -186,7 +247,7 @@ function App() {
           <p className="eyebrow">{selectedCompany ? `ASSISTANT · ${selectedCompany.name}` : "ASSISTANT"}</p>
           <h1>Ask your data</h1>
         </div>
-        {selectedCompany && <button className="clear-history" type="button" onClick={() => { setSelectedCompany(null); setHistory([]); }}>
+        {selectedCompany && <button className="clear-history" type="button" onClick={() => { setSelectedCompany(null); setHistory([]); setPaymentFlowId(null); setPaymentReview(null); }}>
           Change company
         </button>}
         {selectedCompany && <button className="clear-history" type="button" onClick={handleClearHistory} disabled={history.length === 0}>
@@ -211,7 +272,7 @@ function App() {
         </section>
       ) : <>
       <section className="chat" aria-label="Chat history" aria-live="polite">
-        {history.length === 0 && !loading ? (
+        {history.length === 0 && !loading && !paymentReview ? (
           <div className="welcome">
             <span className="welcome-icon">✦</span>
             <h2>What would you like to know?</h2>
@@ -225,9 +286,9 @@ function App() {
               const rawResponseText = databaseRows
                 ? entry.webpageUsed ? entry.webpageAnswer || "" : ""
                 : entry.normalizedText || entry.answer || "";
-              const responseText = hasNoMatchingData(rawResponseText) ? "" : rawResponseText;
+              const responseText = rawResponseText;
               const hasDatabaseRows = Boolean(databaseRows?.length);
-              const hasAssistantContent = Boolean(responseText.trim()) || hasDatabaseRows;
+              const hasAssistantContent = Boolean(responseText.trim()) || databaseRows !== undefined;
               const createdAt = new Date(entry.createdAt);
               return (
                 <article className="conversation-turn" key={entry.id}>
@@ -253,6 +314,53 @@ function App() {
                 </article>
               );
             })}
+            {paymentReview && <article className="conversation-turn">
+              <div className="message-row assistant-row">
+                <div className="assistant-avatar" aria-hidden="true">✳</div>
+                <div className="message assistant-message payment-review-card">
+                  <p className="eyebrow">DEMO PAYMENT</p>
+                  <h2 id="payment-review-title">Review payment details</h2>
+                  <p className="payment-review-intro">These details were extracted from your request and the selected company’s beneficiary records.</p>
+                  <dl className="payment-detail-list">
+                    {Object.entries(paymentReview.details).map(([field, value]) => (
+                      <div className="payment-detail-row" key={field}>
+                        <dt>{field.replace(/([A-Z])/g, " $1").replace(/^./, (letter) => letter.toUpperCase())}</dt>
+                        <dd>{value == null || value === "" ? "Not provided" : String(value)}</dd>
+                      </div>
+                    ))}
+                  </dl>
+                  <div className="demo-otp-note">
+                    <span>Demo OTP: <strong>{paymentReview.demoOtp}</strong></span>
+                    <small>Notification delivery will be added later. This demo code expires in five minutes.</small>
+                  </div>
+                  <form className="payment-otp-form" onSubmit={handleConfirmPayment}>
+                    <label htmlFor="payment-otp">Enter OTP to confirm</label>
+                    <div className="payment-otp-controls">
+                      <input
+                        id="payment-otp"
+                        type="text"
+                        inputMode="numeric"
+                        autoComplete="one-time-code"
+                        pattern="[0-9]{4}"
+                        maxLength={4}
+                        value={paymentOtp}
+                        onChange={(event) => setPaymentOtp(event.target.value.replace(/\D/g, "").slice(0, 4))}
+                        placeholder="4-digit OTP"
+                        required
+                      />
+                      <button type="submit" disabled={loading || paymentOtp.length !== 4}>
+                        {loading ? "Checking…" : "Confirm demo payment"}
+                      </button>
+                    </div>
+                    {paymentOtpError && <p className="payment-otp-error" role="alert">{paymentOtpError}</p>}
+                  </form>
+                  <button className="payment-cancel" type="button" onClick={() => { setPaymentReview(null); setPaymentFlowId(null); setPaymentOtp(""); setPaymentOtpError(""); }}>
+                    Cancel
+                  </button>
+                  <p className="payment-demo-disclaimer">Demo only. No money will be moved and no transaction will be created.</p>
+                </div>
+              </div>
+            </article>}
             {loading && (
               <div className="message-row assistant-row">
                 <div className="assistant-avatar" aria-hidden="true">✳</div>

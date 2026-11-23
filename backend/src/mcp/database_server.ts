@@ -159,6 +159,24 @@ function scopeQueryToCompany(sql: string): string {
         .replace(new RegExp(`\\b${companyId}\\s*=\\s*${rowCompanyId}\\b`, "gi"), `${companySource.alias}.id::text = ${source.alias}.${column}::text`);
     }
   }
+  for (const bankDetails of sources.filter((source) => source.table === "beneficiary_bankdetails")) {
+    for (const payee of sources.filter((source) => source.table === "beneficiary_payees")) {
+      const bankPayeeId = `${escapeRegExp(bankDetails.alias)}\\.beneficiary_payee_id`;
+      const payeeId = `${escapeRegExp(payee.alias)}\\.id`;
+      companyTypedSql = companyTypedSql
+        .replace(new RegExp(`\\b${bankPayeeId}\\s*=\\s*${payeeId}\\b`, "gi"), `${bankDetails.alias}.beneficiary_payee_id::text = ${payee.alias}.id::text`)
+        .replace(new RegExp(`\\b${payeeId}\\s*=\\s*${bankPayeeId}\\b`, "gi"), `${payee.alias}.id::text = ${bankDetails.alias}.beneficiary_payee_id::text`);
+    }
+  }
+  const uuidColumnNames = [
+    "id", "company_id", "user_id", "default_company_id", "beneficiary_id", "beneficiary_payee_id",
+    "sender_account_id", "receiver_account_id", "tranx_account_id", "created_by", "updated_by",
+  ];
+  const uuidColumnPattern = `(?:[a-zA-Z_][\\w]*\\.)?(?:${uuidColumnNames.join("|")})`;
+  companyTypedSql = companyTypedSql.replace(
+    new RegExp(`\\b(${uuidColumnPattern})\\s+(ILIKE|LIKE)\\b`, "gi"),
+    "$1::text $2",
+  );
   const qualifiedSql = sourceAliases.length > 1 ? qualifyBareId(companyTypedSql, primaryAlias) : companyTypedSql;
   const qualifiedWhereMatch = /\bWHERE\b/i.exec(qualifiedSql);
   if (qualifiedWhereMatch) {
