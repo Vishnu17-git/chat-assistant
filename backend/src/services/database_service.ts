@@ -30,6 +30,33 @@ export async function initializeSearchHistory(): Promise<void> {
       created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
     )
   `);
+  await pool.query(`
+    CREATE TABLE IF NOT EXISTS public.bank_receipts (
+      id BIGSERIAL PRIMARY KEY,
+      company_id TEXT NOT NULL,
+      company_name TEXT NOT NULL,
+      file_name TEXT NOT NULL,
+      mime_type TEXT NOT NULL DEFAULT 'application/pdf',
+      file_size_bytes INTEGER NOT NULL,
+      file_data BYTEA NOT NULL,
+      uploaded_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    )
+  `);
+}
+
+export async function saveBankReceipt(input: {
+  companyId: string;
+  companyName: string;
+  fileName: string;
+  fileData: Buffer;
+}): Promise<{ fileName: string; fileSizeBytes: number; uploadedAt: Date | string }> {
+  const result = await pool.query<{ fileName: string; fileSizeBytes: number; uploadedAt: Date | string }>(
+    `INSERT INTO public.bank_receipts (company_id, company_name, file_name, file_size_bytes, file_data)
+     VALUES ($1, $2, $3, $4, $5)
+     RETURNING file_name AS "fileName", file_size_bytes AS "fileSizeBytes", uploaded_at AS "uploadedAt"`,
+    [input.companyId, input.companyName, input.fileName, input.fileData.byteLength, input.fileData],
+  );
+  return result.rows[0];
 }
 
 export async function saveSearchHistory(question: string, responseBody: unknown): Promise<SearchHistoryItem> {

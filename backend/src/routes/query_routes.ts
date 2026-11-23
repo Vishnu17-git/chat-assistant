@@ -1,8 +1,9 @@
+import express from "express";
 import { Router, type Request, type Response } from "express";
 import { randomBytes, randomInt } from "node:crypto";
 import { askDatabaseAndWebThroughMcp } from "../mcp/mcp_client.js";
 import { extractDemoPaymentRequest } from "../services/openrouter_service.js";
-import { clearSearchHistory, deleteSearchHistoryItem, getSearchHistory, recordCompanyQuery, runReadOnlyQuery, saveSearchHistory, updateSearchHistoryItem } from "../services/database_service.js";
+import { clearSearchHistory, deleteSearchHistoryItem, getSearchHistory, recordCompanyQuery, runReadOnlyQuery, saveBankReceipt, saveSearchHistory, updateSearchHistoryItem } from "../services/database_service.js";
 import { maskBankDetails } from "../utils/bank_details.js";
 
 export const queryRouter = Router();
@@ -85,6 +86,54 @@ queryRouter.get("/companies", async (_request: Request, response: Response) => {
   } catch (error) {
     console.error("Could not search companies:", error);
     response.status(500).json({ error: "Could not load company names from PostgreSQL." });
+  }
+});
+
+queryRouter.post("/:companyId/bank-receipts", express.raw({ type: "application/pdf", limit: "10mb" }), async (request: Request, response: Response) => {
+  const companyId = String(request.params.companyId);
+  const fileData = request.body;
+  const encodedName = request.header("x-file-name") ?? "bank-receipt.pdf";
+
+  if (!Buffer.isBuffer(fileData) || fileData.length === 0 || fileData.length > 10 * 1024 * 1024) {
+    response.status(400).json({ error: "Upload a PDF receipt no larger than 10 MB." });
+    return;
+  }
+  if (fileData.subarray(0, 5).toString("ascii") !== "%PDF-") {
+    response.status(400).json({ error: "The uploaded file is not a valid PDF." });
+    return;
+  }
+
+  let decodedName: string;
+  try {
+    decodedName = decodeURIComponent(encodedName);
+  } catch {
+    response.status(400).json({ error: "The receipt file name is invalid." });
+    return;
+  }
+  const fileName = decodedName
+    .split(/[\\/]/)
+    .pop()
+    ?.replace(/[^a-zA-Z0-9._ -]/g, "_")
+    .trim()
+    .slice(0, 180) || "bank-receipt.pdf";
+  if (!fileName.toLowerCase().endsWith(".pdf")) {
+    response.status(400).json({ error: "Only PDF receipts are supported." });
+    return;
+  }
+
+  try {
+    const companies = await runReadOnlyQuery("SELECT name FROM companies WHERE id::text = $1::text", [companyId]);
+    const companyName = (companies[0] as { name?: string } | undefined)?.name;
+    if (!companyName) {
+      response.status(404).json({ error: "Company not found." });
+      return;
+    }
+
+    const receipt = await saveBankReceipt({ companyId, companyName, fileName, fileData });
+    response.status(201).json({ uploaded: true, receipt });
+  } catch (error) {
+    console.error("Could not save bank receipt PDF:", error);
+    response.status(500).json({ error: "Could not save the bank receipt." });
   }
 });
 
