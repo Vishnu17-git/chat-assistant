@@ -1,8 +1,9 @@
 import express from "express";
 import { Router, type Request, type Response } from "express";
 import { randomBytes, randomInt } from "node:crypto";
+import { env } from "../config/env.js";
 import { askDatabaseAndWebThroughMcp } from "../mcp/mcp_client.js";
-import { extractDemoPaymentRequest } from "../services/openrouter_service.js";
+import { extractDemoPaymentRequest, extractReceiptDetails } from "../services/azure_openai_service.js";
 import { clearSearchHistory, deleteSearchHistoryItem, getSearchHistory, recordCompanyQuery, runReadOnlyQuery, saveBankReceipt, saveSearchHistory, updateSearchHistoryItem } from "../services/database_service.js";
 import { maskBankDetails } from "../utils/bank_details.js";
 
@@ -129,11 +130,36 @@ queryRouter.post("/:companyId/bank-receipts", express.raw({ type: "application/p
       return;
     }
 
+    let ocrResponse: globalThis.Response;
+    try {
+      ocrResponse = await fetch(env.paddleOcrUrl, {
+        method: "POST",
+        headers: { "Content-Type": "application/pdf" },
+        body: new Uint8Array(fileData),
+        signal: AbortSignal.timeout(180_000),
+      });
+    } catch (error) {
+      console.error("PaddleOCR service request failed:", error);
+      response.status(503).json({ error: "PaddleOCR is unavailable. Start the OCR service and try again." });
+      return;
+    }
+    const ocrPayload = await ocrResponse.json().catch(() => ({})) as { text?: unknown; detail?: unknown };
+    if (!ocrResponse.ok) {
+      const detail = typeof ocrPayload.detail === "string" ? ocrPayload.detail : "PaddleOCR could not read this PDF.";
+      response.status(ocrResponse.status >= 500 ? 502 : 422).json({ error: detail });
+      return;
+    }
+    const ocrText = typeof ocrPayload.text === "string" ? ocrPayload.text.trim() : "";
+    if (!ocrText) {
+      response.status(422).json({ error: "PaddleOCR did not return readable text for this PDF." });
+      return;
+    }
+    const details = await extractReceiptDetails(ocrText);
     const receipt = await saveBankReceipt({ companyId, companyName, fileName, fileData });
-    response.status(201).json({ uploaded: true, receipt });
+    response.status(201).json({ uploaded: true, receipt, details });
   } catch (error) {
-    console.error("Could not save bank receipt PDF:", error);
-    response.status(500).json({ error: "Could not save the bank receipt." });
+    console.error("Could not process bank receipt PDF:", error);
+    response.status(500).json({ error: error instanceof Error ? error.message : "Could not process the bank receipt." });
   }
 });
 
@@ -317,26 +343,26 @@ function publicErrorMessage(error: unknown): string {
     details.cause?.code === "EACCES" ||
     details.cause?.code === "ENETUNREACH"
   ) {
-    return "The backend cannot reach the OpenRouter API. ";
+    return "The backend cannot reach Azure OpenAI. ";
   }
 
   if (status === 401 || status === 403) {
-    return "OpenRouter rejected the API key. ";
+    return "Azure OpenAI rejected the API key or endpoint credentials. ";
   }
   if (status === 404) {
-    return "OpenRouter could not find the configured model.";
+    return "Azure OpenAI could not find the configured deployment. Check the deployment name and endpoint.";
   }
   if (status === 429) {
-    return "OpenRouter rate limit or quota reached.";
+    return "Azure OpenAI rate limit or quota reached.";
   }
   if (status === 503) {
-    return "OpenRouter is temporarily unavailable or overloaded.";
+    return "Azure OpenAI is temporarily unavailable or overloaded.";
   }
   if (status === 504) {
-    return "OpenRouter timed out while processing the request.";
+    return "Azure OpenAI timed out while processing the request.";
   }
   if (status === 500 || status === 502) {
-    return "OpenRouter is temporarily having trouble.";
+    return "Azure OpenAI is temporarily having trouble.";
   }
   if (details.code === "ECONNREFUSED" || details.code === "ENOTFOUND") {
     return "The database could not be reached. ";

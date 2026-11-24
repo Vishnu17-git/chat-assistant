@@ -18,9 +18,11 @@ export const env = {
     const port = Number(process.env.PORT );
     return port;
   })(),
-  openRouterApiKey: required("OPENROUTER_API_KEY"),
-  openRouterModel: process.env.OPENROUTER_MODEL?.trim() || "cohere/north-mini-code:free",
-  openRouterBaseUrl: process.env.OPENROUTER_BASE_URL?.trim() || "https://openrouter.ai/api/v1",
+  azureOpenAiApiKey: process.env.AZURE_OPENAI_API_KEY?.trim() || "",
+  azureOpenAiEndpoint: process.env.AZURE_OPENAI_ENDPOINT?.trim() || "",
+  azureOpenAiApiVersion: process.env.AZURE_OPENAI_API_VERSION?.trim() || "v1",
+  azureOpenAiChatDeployment: process.env.AZURE_OPENAI_CHAT_DEPLOYMENT?.trim() || "",
+  paddleOcrUrl: process.env.PADDLEOCR_URL?.trim() || "http://127.0.0.1:8001/ocr",
   databaseUrl: required("DATABASE_URL"),
   typesenseHost: process.env.TYPESENSE_HOST?.trim() || "http://localhost:8108",
   typesenseApiKey: process.env.TYPESENSE_API_KEY?.trim() || "5002",

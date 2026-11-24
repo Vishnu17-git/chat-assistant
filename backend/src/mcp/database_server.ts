@@ -3,7 +3,7 @@ import { z } from "zod";
 import {
   generateOverallAnswer,
   planOverallQuestion,
-} from "../services/openrouter_service.js";
+} from "../services/azure_openai_service.js";
 import { runReadOnlyQuery } from "../services/database_service.js";
 import { fetchConfiguredWebpage } from "../services/webpage_service.js";
 import { normalizeText } from "../utils/text_normalizer.js";
@@ -104,7 +104,12 @@ export function createDatabaseMcpServer(): McpServer {
 
 function scopeQueryToCompany(sql: string): string {
   const normalized = sql.trim();
-  if (!/^SELECT\b/i.test(normalized) || /;|--|\/\*|\b(UNION|WITH)\b|\$\d+/i.test(normalized)) {
+  if (!/^SELECT\b/i.test(normalized) || /;|--|\/\*|\b(UNION|WITH)\b/i.test(normalized)) {
+    throw new Error("The generated query could not be safely limited to the selected company.");
+  }
+  const placeholders = [...normalized.matchAll(/\$(\d+)\b/g)];
+  const selectedCompanyFilters = [...normalized.matchAll(/\b(?:[a-zA-Z_][\w]*\.)?(?:company_id|default_company_id|id)(?:\s*::\s*text)?\s*=\s*\$1(?:\s*::\s*text)?\b/gi)];
+  if (placeholders.some((placeholder) => placeholder[1] !== "1") || selectedCompanyFilters.length !== placeholders.length) {
     throw new Error("The generated query could not be safely limited to the selected company.");
   }
 

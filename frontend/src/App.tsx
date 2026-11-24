@@ -10,6 +10,7 @@ type HistoryEntry = {
   webpageAnswer?: string;
   databaseRows?: unknown[];
   rows?: unknown[];
+  receiptDetails?: Record<string, unknown>;
   paymentFlowId?: string;
   paymentFlowComplete?: boolean;
   createdAt: string | number;
@@ -221,9 +222,19 @@ function App() {
         },
         body: file,
       });
-      const data = await response.json();
+      const data = await response.json().catch(() => null);
+      if (!data) throw new Error(`Receipt processing failed (HTTP ${response.status}). The server did not return a JSON response.`);
       if (!response.ok) throw new Error(data.error ?? "Could not upload the receipt.");
-      setNotice(`Uploaded ${file.name} for ${selectedCompany.name}.`);
+      const details = data.details && typeof data.details === "object" ? data.details as Record<string, unknown> : {};
+      setHistory((current) => [...current, {
+        id: `receipt-${Date.now()}`,
+        question: `Uploaded receipt: ${file.name}`,
+        answer: "I recognized the receipt text and sent it to Qwen to extract these details. Please review them before using them.",
+        normalizedText: "I recognized the receipt text and sent it to Qwen to extract these details. Please review them before using them.",
+        receiptDetails: details,
+        createdAt: new Date().toISOString(),
+      }].slice(-20));
+      setNotice(`Receipt processed for ${selectedCompany.name}. Review the extracted details in chat.`);
     } catch (uploadError) {
       setNotice(uploadError instanceof Error ? uploadError.message : "Could not upload the receipt.");
     } finally {
@@ -414,7 +425,17 @@ function App() {
                           <DatabaseTable rows={databaseRows} />
                         </>
                       ) : responseText ? (
-                        <AnswerContent text={responseText} />
+                        <>
+                          <AnswerContent text={responseText} />
+                          {entry.receiptDetails && <dl className="receipt-details">
+                            {Object.entries(entry.receiptDetails).map(([field, value]) => (
+                              <div className="receipt-detail-row" key={field}>
+                                <dt>{field.replace(/([A-Z])/g, " $1").replace(/^./, (letter) => letter.toUpperCase())}</dt>
+                                <dd>{value == null || value === "" ? "Not found" : String(value)}</dd>
+                              </div>
+                            ))}
+                          </dl>}
+                        </>
                       ) : null}
                     </div>
                   </div>}
