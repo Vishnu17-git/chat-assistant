@@ -4,6 +4,11 @@ import { expandQuestionWithTypesense } from "./typesense_service.js";
 type AzureOpenAiMessage = { role: "system" | "user"; content: string };
 type AzureOpenAiResponse = {
   model?: string;
+  usage?: {
+    prompt_tokens?: number;
+    completion_tokens?: number;
+    total_tokens?: number;
+  };
   finish_reason?: string;
   choices?: Array<{
     finish_reason?: string | null;
@@ -67,6 +72,15 @@ async function azureOpenAiChat(
     }
   }
   if (!response.ok) throw new Error(payload.error?.message || `Azure OpenAI returned HTTP ${response.status}.`);
+
+  if (payload.usage) {
+    console.info("Azure OpenAI token usage:", {
+      deployment,
+      promptTokens: payload.usage.prompt_tokens,
+      completionTokens: payload.usage.completion_tokens,
+      totalTokens: payload.usage.total_tokens,
+    });
+  }
 
   const content = payload.choices?.[0]?.message?.content;
   const text = typeof content === "string"
@@ -161,7 +175,7 @@ const demoPaymentFields = new Set([
   "first_name", "middle_name", "last_name", "nick_name", "email", "primary_contact",
   "phone_country_code", "recipient_type", "account_id", "ecrn", "external_template_id",
   "identification_type_code_value", "account_number", "iban", "currency_code", "bank_name",
-  "swift_code", "bic_code", "routing_number", "branch_code", "bc_number", "transfer_mode",
+  "swift_code", "bic_code", "routing_number", "branch_code", "bc_number", "transfer_mode", 
 ]);
 
 export async function extractDemoPaymentRequest(question: string): Promise<DemoPaymentRequest> {
