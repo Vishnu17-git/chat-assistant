@@ -1,119 +1,167 @@
 # Ask Your Data
 
-Ask Your Data is a company-scoped financial support assistant. Users choose a company, ask questions about business records or configured payment rates, and upload bank receipt PDFs for OCR and field extraction.
+Ask Your Data is a company-scoped financial support assistant. Users select a company, ask questions about business records or configured payment rates, and upload bank receipt PDFs for OCR and field extraction.
 
-**[Open the interactive project guide](https://vishnu17-git.github.io/MCP-Db/)** · [View its HTML source](README.html)
+## Table of contents
 
-> The interactive guide is hosted as a GitHub Pages site. Enable Pages for this repository and deploy from the `main` branch / root (or configure a Pages workflow) for the link above to be live.
+- [Features](#features)
+- [Architecture](#architecture)
+- [Workflows](#workflows)
+- [Technology stack](#technology-stack)
+- [Getting started](#getting-started)
+- [Local development](#local-development)
+- [Environment variables](#environment-variables)
+- [Security and limitations](#security-and-limitations)
+- [Project structure](#project-structure)
+
+## Features
+
+- Ask company-scoped questions about transactions, companies, users, and beneficiaries.
+- Retrieve payment rates from the configured rates endpoint.
+- Upload bank receipt PDFs and extract receipt fields with OCR and Azure OpenAI.
+- Load, edit, and delete company chat history.
+- Prepare a demo beneficiary payment review using a temporary OTP. The demo does not transfer money or create a transaction.
 
 ## Architecture
 
 ```mermaid
 flowchart LR
   U[User browser<br/>React chat UI] -->|HTTPS| FE[Frontend<br/>Nginx static app]
-  FE -->|/api proxy| BE[Backend API<br/>Node.js · Express · TypeScript]
-  BE -->|company scoped, read only SQL<br/>history and receipt storage| PG[(PostgreSQL)]
-  BE -->|planning and answer generation| AO[Azure OpenAI]
-  BE -->|synonym expansion| TS[Typesense]
-  BE -->|rates lookup| RATE[Configured payment rates API]
-  BE -->|PDF text extraction| OCR[OCR service<br/>FastAPI · PaddleOCR · PyMuPDF]
-  OCR -->|recognized text| BE
+  FE -->|API proxy| BE[Backend API<br/>Node.js and Express]
+  BE -->|Company-scoped read-only queries<br/>history and receipt storage| PG[(PostgreSQL)]
+  BE -->|Question planning and extraction| AO[Azure OpenAI]
+  BE -->|Synonym expansion| TS[Typesense]
+  BE -->|Rates lookup| RATE[Configured payment rates API]
+  BE -->|PDF text extraction| OCR[OCR service<br/>FastAPI, PaddleOCR, PyMuPDF]
+  OCR -->|Recognized text| BE
 ```
 
-## Main workflows
+The frontend is served by Nginx, which forwards API requests to the Express backend. PostgreSQL stores the application's business data and chat history. The OCR service runs separately from the Compose containers.
 
-### Financial questions
+## Workflows
 
-1. The user selects a company and asks a question.
-2. The backend checks the company and asks Azure OpenAI whether the question needs business records, the configured rates endpoint, or both.
-3. Database queries are validated, limited to the selected company, and executed in a read-only transaction.
-4. If needed, the backend fetches the configured rates endpoint and generates an answer from the retrieved content.
-5. The answer and chat history are returned to the UI.
+### Ask a financial question
 
-### Receipt upload
+1. The user selects a company and submits a question.
+2. The backend checks the company and records the query.
+3. Azure OpenAI plans whether the answer needs business records, the rates endpoint, or both.
+4. Database queries are validated, scoped to the selected company, and run in a read-only transaction.
+5. When rates are needed, the backend fetches the configured endpoint and generates an answer from the retrieved data.
+6. The answer and chat history are returned to the frontend.
 
-1. The user uploads a PDF (up to 10 MB).
-2. The backend verifies the company and sends the PDF to the OCR service.
-3. PaddleOCR extracts text from PDFs of 1–20 pages; Azure OpenAI extracts receipt fields.
-4. The PDF is stored in PostgreSQL and extracted fields are shown for review.
+### Upload a receipt
+
+1. The user uploads a PDF no larger than 10 MB.
+2. The backend verifies the selected company and sends the PDF to the OCR service.
+3. PaddleOCR extracts text from PDFs of 1 to 20 pages.
+4. Azure OpenAI extracts receipt fields from that text.
+5. The PDF is stored in PostgreSQL and the extracted fields are displayed for review.
 
 ### Chat history and demo payments
 
-Chat history can be loaded, edited, deleted, or cleared per company. Bank details are masked in query results. The demo payment flow can prepare a beneficiary review with a temporary OTP; it does not transfer money or create a transaction.
+Chat history can be loaded, edited, deleted, or cleared for a company. Bank details are masked in query results. The demo payment flow can match a beneficiary and prepare a review with a temporary OTP; it does not execute a real payment.
 
-## Technology
+## Technology stack
 
-| Area | Technology | Role |
+| Area | Technology | Purpose |
 | --- | --- | --- |
-| Frontend | React 19, TypeScript, Vite | Company selection, chat, results, receipt upload |
-| Web server | Nginx, Docker | Serves frontend and proxies API requests |
-| Backend | Node.js 24, Express 5, TypeScript | API, orchestration, validation, company scoping |
-| Database | PostgreSQL, node-postgres | Business data, history, query log, uploaded PDFs |
-| Language model | Azure OpenAI | Question planning, SQL generation, receipt extraction, answers |
-| Search helper | Typesense | Synonym expansion (not a vector document index) |
-| OCR | Python, FastAPI, PaddleOCR, PyMuPDF | Reads receipt PDFs |
-| Tool orchestration | Model Context Protocol (MCP) | Combined database and webpage question flow |
+| Frontend | React 19, TypeScript, Vite | Company selection, chat, results, and receipt upload |
+| Web serving | Nginx, Docker | Serves the frontend and proxies API requests |
+| Backend | Node.js 24, Express 5, TypeScript | API routes, validation, orchestration, and company scoping |
+| Database | PostgreSQL, node-postgres | Business data, chat history, query log, and uploaded PDFs |
+| Language model | Azure OpenAI | Question planning, SQL generation, receipt extraction, and answers |
+| Search helper | Typesense | Synonym expansion for user questions |
+| OCR | Python, FastAPI, PaddleOCR, PyMuPDF | Reads receipt PDFs and returns recognized text |
+| Tool orchestration | Model Context Protocol (MCP) | Coordinates the database and webpage question workflow |
 
-Receipt OCR text is currently used for extracting fields during upload. Uploaded documents are not yet indexed for RAG search.
+## Getting started
 
-## Run with Docker Compose
+### Prerequisites
 
-Prerequisites: Docker Compose, access to the PostgreSQL business database, Azure OpenAI credentials and deployment, and Python for the local OCR service.
+- Docker with Docker Compose
+- Access to the PostgreSQL business database
+- Azure OpenAI endpoint, API key, and chat deployment
+- Python for the OCR service
 
-1. Create `backend/src/.env` with `DATABASE_URL`, `AZURE_OPENAI_API_KEY`, `AZURE_OPENAI_ENDPOINT`, and `AZURE_OPENAI_CHAT_DEPLOYMENT`. Use a PostgreSQL host reachable from Docker; for a database on the host, use `host.docker.internal`. Do not commit credentials.
-2. Start the OCR service in one terminal:
+### Configure credentials
 
-   ```powershell
-   cd ocr_service
-   python -m venv .venv
-   .\.venv\Scripts\Activate.ps1
-   pip install -r requirements.txt
-   uvicorn main:app --host 0.0.0.0 --port 8001
-   ```
+Create `backend/src/.env` and set `DATABASE_URL`, `AZURE_OPENAI_API_KEY`, `AZURE_OPENAI_ENDPOINT`, and `AZURE_OPENAI_CHAT_DEPLOYMENT`. The PostgreSQL host must be reachable from Docker. If PostgreSQL runs on the same computer, use `host.docker.internal` as its host. Keep credentials private and do not commit the `.env` file.
 
-3. From the repository root, start the application:
+### Start the OCR service
 
-   ```sh
-   docker compose up --build
-   ```
+Run in a terminal:
 
-4. Open [http://localhost:8080](http://localhost:8080). Stop with `Ctrl+C` or run `docker compose down`.
+```powershell
+cd ocr_service
+python -m venv .venv
+.\.venv\Scripts\Activate.ps1
+pip install -r requirements.txt
+uvicorn main:app --host 0.0.0.0 --port 8001
+```
 
-Compose starts the frontend, backend, and Typesense. PostgreSQL is external. PaddleOCR may download model files the first time it starts.
+PaddleOCR may download model files the first time it starts.
+
+### Start the application
+
+From the repository root, run:
+
+```sh
+docker compose up --build
+```
+
+Open [http://localhost:8080](http://localhost:8080). Stop the services with `Ctrl+C` or run `docker compose down`.
+
+Docker Compose starts the frontend, backend, and Typesense. PostgreSQL remains an external dependency, and the OCR service runs on the host at port `8001` by default.
 
 ## Local development
 
-Install dependencies from the `backend` and `frontend` directories using `npm install`, then run each in its own terminal:
+Install dependencies in both the `backend` and `frontend` directories with `npm install`. Run each service in its own terminal:
 
 ```sh
-# backend
+# Backend
 cd backend
 npm run dev
+```
 
-# frontend
+```sh
+# Frontend
 cd frontend
 npm run dev
 ```
 
-Run PostgreSQL, Typesense, and the OCR service separately, and configure the frontend development proxy to reach the backend.
+Start PostgreSQL, Typesense, and the OCR service separately. Configure the Vite development proxy to point to the local backend.
 
 ## Environment variables
 
-| Variable | Required | Notes |
+| Variable | Required | Description |
 | --- | --- | --- |
 | `DATABASE_URL` | Yes | PostgreSQL connection string |
-| `AZURE_OPENAI_API_KEY` | Yes | Azure OpenAI key |
+| `AZURE_OPENAI_API_KEY` | Yes | Azure OpenAI API key |
 | `AZURE_OPENAI_ENDPOINT` | Yes | Azure OpenAI resource endpoint |
-| `AZURE_OPENAI_CHAT_DEPLOYMENT` | Yes | Configured deployment name |
+| `AZURE_OPENAI_CHAT_DEPLOYMENT` | Yes | Configured chat deployment name |
 | `AZURE_OPENAI_API_VERSION` | No | Defaults to `v1` |
 | `TYPESENSE_API_KEY` | No | Must match Compose; defaults to `5002` |
-| `TYPESENSE_HOST` | No | Compose service is `http://typesense:8108` |
+| `TYPESENSE_HOST` | No | In Compose, set to `http://typesense:8108` |
+| `TYPESENSE_SYNONYM_SET` | No | Synonym set name; defaults to `query-abbreviations` |
 | `PADDLEOCR_URL` | No | Compose default is `http://host.docker.internal:8001/ocr` |
 
-## Security notes
+## Security and limitations
 
 - Business queries run in a read-only transaction with a five-second statement timeout.
-- Generated SQL is restricted to `SELECT` and scoped to the selected company.
+- Generated SQL is restricted to `SELECT` statements and scoped to the selected company.
 - Bank account details are masked before query results are displayed.
 - The configured rates endpoint is currently defined in backend code.
-- This assistant supports financial information workflows; the payment confirmation is demo-only.
+- Typesense currently provides synonym expansion; it is not used as a vector document index.
+- Receipt text is used to extract fields during upload. Uploaded documents are not currently indexed for RAG search.
+- The payment confirmation flow is a demo and does not move money.
+
+## Project structure
+
+| Path | Description |
+| --- | --- |
+| `frontend/` | React chat interface and Vite configuration |
+| `backend/src/routes/` | Express API routes for queries, history, and receipt uploads |
+| `backend/src/services/` | PostgreSQL, Azure OpenAI, Typesense, and webpage integrations |
+| `backend/src/mcp/` | MCP server and client orchestration |
+| `ocr_service/` | FastAPI PDF OCR service |
+| `compose.yaml` | Local frontend, backend, and Typesense services |
