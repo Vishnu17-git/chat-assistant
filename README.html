@@ -6,10 +6,15 @@
   <meta name="description" content="Project overview, architecture, workflows, and setup guide for Ask Your Data.">
   <title>Ask Your Data — Project README</title>
   <style>
-    :root { color-scheme: light; --ink:#18232d; --muted:#536373; --brand:#174c68; --line:#d7e1e8; --wash:#f2f7fa; }
+    :root { color-scheme: light; --ink:#18232d; --muted:#536373; --brand:#174c68; --line:#d7e1e8; --wash:#f2f7fa; --accent:#26a6a1; }
     * { box-sizing:border-box; }
     body { margin:0; background:#f5f8fa; color:var(--ink); font:16px/1.65 system-ui,-apple-system,"Segoe UI",sans-serif; }
-    main { max-width:1060px; margin:36px auto; padding:42px clamp(20px,5vw,64px); background:white; border:1px solid var(--line); border-radius:18px; box-shadow:0 12px 36px #18344812; }
+    .topbar { position:sticky; top:0; z-index:5; background:#ffffffed; backdrop-filter:blur(12px); border-bottom:1px solid var(--line); }
+    .nav { max-width:1180px; margin:auto; padding:10px 20px; display:flex; gap:10px; align-items:center; overflow:auto; white-space:nowrap; }
+    .nav strong { color:var(--brand); margin-right:auto; }
+    .nav a,.nav button { border:0; background:none; color:var(--muted); text-decoration:none; padding:7px 10px; border-radius:7px; font:inherit; cursor:pointer; }
+    .nav a:hover,.nav button:hover { background:var(--wash); color:var(--brand); }
+    main { max-width:1060px; margin:30px auto; padding:42px clamp(20px,5vw,64px); background:white; border:1px solid var(--line); border-radius:18px; box-shadow:0 12px 36px #18344812; }
     h1,h2,h3 { line-height:1.25; color:#123c53; }
     h1 { font-size:clamp(2rem,5vw,3.2rem); margin:.2em 0; }
     h2 { margin-top:2.1em; padding-bottom:.35em; border-bottom:1px solid var(--line); }
@@ -33,16 +38,35 @@
     .diagram text { font-family:system-ui,sans-serif; fill:#18384a; font-size:15px; }
     .diagram .small { fill:#536373; font-size:12px; }
     .diagram .arrow { stroke:#387994; stroke-width:2; fill:none; marker-end:url(#arrow); }
+    .diagram .node { cursor:pointer; transition:transform .18s,filter .18s; transform-box:fill-box; transform-origin:center; }
+    .diagram .node:hover,.diagram .node:focus { transform:translateY(-3px); filter:drop-shadow(0 5px 5px #164a6333); outline:none; }
+    .diagram-note { min-height:2em; margin:10px 0 0; color:var(--brand); }
+    .stepper { display:flex; gap:8px; flex-wrap:wrap; margin:14px 0; }
+    .stepper button,.copy-button { border:1px solid var(--line); border-radius:7px; padding:7px 11px; color:var(--brand); background:white; cursor:pointer; font:inherit; }
+    .stepper button[aria-selected="true"] { background:var(--brand); border-color:var(--brand); color:white; }
+    .workflow-panel { display:none; padding:14px 18px; background:var(--wash); border-radius:10px; }
+    .workflow-panel.active { display:block; animation:appear .2s ease-out; }
+    @keyframes appear { from { opacity:0; transform:translateY(5px); } to { opacity:1; transform:none; } }
+    .section-link { scroll-margin-top:80px; }
+    body.dark { --ink:#e8f1f5; --muted:#b4c4ce; --brand:#86d3df; --line:#334955; --wash:#20323d; background:#101b22; }
+    body.dark main { background:#17262f; box-shadow:none; }
+    body.dark .topbar { background:#14232eee; }
+    body.dark th { color:#d9eff5; }
+    body.dark .diagram { background:#20323d; }
+    body.dark .diagram .box { fill:#17262f; stroke:#6db6c6; }
+    body.dark .diagram text { fill:#e5f1f5; }
+    body.dark .diagram .small { fill:#b4c4ce; }
     table { width:100%; border-collapse:collapse; margin:12px 0; }
     th,td { text-align:left; padding:10px 12px; border-bottom:1px solid var(--line); vertical-align:top; }
     th { color:#123c53; background:var(--wash); }
     footer { margin-top:42px; border-top:1px solid var(--line); padding-top:18px; color:var(--muted); font-size:.9rem; }
-    @media(max-width:600px) { main { margin:0; padding:28px 18px; border:0; border-radius:0; } }
+    @media(max-width:600px) { main { margin:0; padding:28px 18px; border:0; border-radius:0; } .nav strong { display:none; } }
   </style>
 </head>
 <body>
+<div class="topbar"><nav class="nav" aria-label="README navigation"><strong>ASK YOUR DATA</strong><a href="#overview">Overview</a><a href="#architecture">Architecture</a><a href="#workflows">Workflows</a><a href="#technology">Tech</a><a href="#setup">Run it</a><button type="button" id="theme-toggle" aria-label="Toggle color theme">◐ Theme</button></nav></div>
 <main>
-  <header>
+  <header id="overview" class="section-link">
     <div class="eyebrow">Project documentation</div>
     <h1>Ask Your Data</h1>
     <p class="intro">A company-scoped financial support assistant. People choose a company, ask questions about its records or configured payment-rate data, and can upload bank receipt PDFs for OCR and field extraction.</p>
@@ -50,17 +74,17 @@
   </header>
 
   <section>
-    <h2>Architecture</h2>
+    <h2 id="architecture" class="section-link">Architecture</h2>
     <p>The React app is served by Nginx. Nginx forwards API calls to the Express backend, which coordinates company-scoped PostgreSQL queries, Azure OpenAI planning and answer generation, the configured rates endpoint, Typesense synonym expansion, and the OCR service.</p>
     <div class="diagram" role="img" aria-label="Architecture diagram connecting the browser, frontend, backend, Azure OpenAI, PostgreSQL, Typesense, rates endpoint, and OCR service">
       <svg viewBox="0 0 980 490" xmlns="http://www.w3.org/2000/svg">
         <defs><marker id="arrow" markerWidth="10" markerHeight="10" refX="8" refY="3" orient="auto"><path d="M0,0 L0,6 L9,3 z" fill="#387994"/></marker></defs>
-        <rect class="box" x="35" y="45" width="190" height="78"/><text x="130" y="76" text-anchor="middle">Browser</text><text class="small" x="130" y="100" text-anchor="middle">React chat UI</text>
-        <rect class="box" x="285" y="45" width="205" height="78"/><text x="387" y="76" text-anchor="middle">Frontend container</text><text class="small" x="387" y="100" text-anchor="middle">Nginx · static app · API proxy</text>
-        <rect class="box" x="555" y="45" width="210" height="78"/><text x="660" y="76" text-anchor="middle">Backend API</text><text class="small" x="660" y="100" text-anchor="middle">Node.js · Express · TypeScript</text>
+        <g class="node" tabindex="0" data-info="The React interface lets users select a company, ask questions, review chat, and upload receipts."><rect class="box" x="35" y="45" width="190" height="78"/><text x="130" y="76" text-anchor="middle">Browser</text><text class="small" x="130" y="100" text-anchor="middle">React chat UI</text></g>
+        <g class="node" tabindex="0" data-info="Nginx serves the production frontend and sends /api requests to Express."><rect class="box" x="285" y="45" width="205" height="78"/><text x="387" y="76" text-anchor="middle">Frontend container</text><text class="small" x="387" y="100" text-anchor="middle">Nginx · static app · API proxy</text></g>
+        <g class="node" tabindex="0" data-info="Express validates company access and routes questions, receipts, and chat-history operations."><rect class="box" x="555" y="45" width="210" height="78"/><text x="660" y="76" text-anchor="middle">Backend API</text><text class="small" x="660" y="100" text-anchor="middle">Node.js · Express · TypeScript</text></g>
         <path class="arrow" d="M225 84 H280"/><text class="small" x="250" y="70" text-anchor="middle">HTTPS</text>
         <path class="arrow" d="M490 84 H550"/><text class="small" x="520" y="70" text-anchor="middle">/api</text>
-        <rect class="box external" x="35" y="215" width="205" height="82"/><text x="137" y="248" text-anchor="middle">PostgreSQL</text><text class="small" x="137" y="273" text-anchor="middle">business data · history · PDFs</text>
+        <g class="node" tabindex="0" data-info="Stores company business records, chat history, query logs, and uploaded PDF bytes."><rect class="box external" x="35" y="215" width="205" height="82"/><text x="137" y="248" text-anchor="middle">PostgreSQL</text><text class="small" x="137" y="273" text-anchor="middle">business data · history · PDFs</text></g>
         <rect class="box external" x="285" y="215" width="205" height="82"/><text x="387" y="248" text-anchor="middle">Azure OpenAI</text><text class="small" x="387" y="273" text-anchor="middle">query planning · extraction · answers</text>
         <rect class="box external" x="555" y="215" width="205" height="82"/><text x="657" y="248" text-anchor="middle">Typesense</text><text class="small" x="657" y="273" text-anchor="middle">synonym set for query expansion</text>
         <rect class="box external" x="790" y="215" width="155" height="82"/><text x="867" y="248" text-anchor="middle">Rates API</text><text class="small" x="867" y="273" text-anchor="middle">configured public endpoint</text>
@@ -68,14 +92,20 @@
         <path class="arrow" d="M630 125 C590 160 460 175 420 210"/><text class="small" x="520" y="185" text-anchor="middle">prompts</text>
         <path class="arrow" d="M680 125 V210"/><text class="small" x="710" y="177">synonyms</text>
         <path class="arrow" d="M720 125 C760 160 835 175 850 210"/><text class="small" x="800" y="178">fetch rates</text>
-        <rect class="box external" x="285" y="365" width="205" height="82"/><text x="387" y="398" text-anchor="middle">OCR service</text><text class="small" x="387" y="423" text-anchor="middle">FastAPI · PaddleOCR · PyMuPDF</text>
+        <g class="node" tabindex="0" data-info="FastAPI receives PDFs, extracts text with PaddleOCR, then returns recognized text for field extraction."><rect class="box external" x="285" y="365" width="205" height="82"/><text x="387" y="398" text-anchor="middle">OCR service</text><text class="small" x="387" y="423" text-anchor="middle">FastAPI · PaddleOCR · PyMuPDF</text></g>
         <path class="arrow" d="M620 125 C590 250 500 300 440 360"/><text class="small" x="555" y="327" text-anchor="middle">PDF OCR request</text>
         <path class="arrow" d="M390 360 C330 320 215 320 160 300"/><text class="small" x="270" y="340" text-anchor="middle">save uploaded PDF</text>
       </svg>
+      <p class="diagram-note" id="diagram-note" aria-live="polite">Select a diagram component to see what it does.</p>
     </div>
   </section>
 
-  <section><h2>Workflows</h2>
+  <section><h2 id="workflows" class="section-link">Workflows</h2>
+    <div class="stepper" role="tablist" aria-label="Choose a workflow"><button role="tab" aria-selected="true" aria-controls="flow-question" data-flow="flow-question">Ask a question</button><button role="tab" aria-selected="false" aria-controls="flow-receipt" data-flow="flow-receipt">Upload a receipt</button><button role="tab" aria-selected="false" aria-controls="flow-history" data-flow="flow-history">Chat history</button><button role="tab" aria-selected="false" aria-controls="flow-payment" data-flow="flow-payment">Demo payment</button></div>
+    <div class="workflow-panel active" id="flow-question" role="tabpanel"><strong>Question to answer</strong><ol><li>Select a company and ask a question.</li><li>Backend checks access and records the query.</li><li>Azure OpenAI picks business records, the rates endpoint, or both.</li><li>SQL is validated, company-scoped and run read-only; rate data is fetched when needed.</li><li>Answer and history return to the chat.</li></ol></div>
+    <div class="workflow-panel" id="flow-receipt" role="tabpanel"><strong>Receipt to reviewable fields</strong><ol><li>Upload a valid PDF up to 10 MB.</li><li>Backend sends it to OCR; PDFs must contain 1–20 pages.</li><li>PaddleOCR returns text, then Azure OpenAI extracts receipt fields.</li><li>PDF is stored in PostgreSQL and extracted fields appear in chat.</li></ol></div>
+    <div class="workflow-panel" id="flow-history" role="tabpanel"><strong>History operations</strong><p>History belongs to the selected company. Users can load, edit, delete, or clear entries. Sensitive bank fields are masked before results are displayed.</p></div>
+    <div class="workflow-panel" id="flow-payment" role="tabpanel"><strong>Demo payment review</strong><p>The assistant can match a beneficiary and prepare a temporary OTP review. Confirming it only completes a demo flow; it does not move money or create a transaction.</p></div>
     <div class="grid">
       <article class="card"><h3>Ask a financial question</h3><ol><li>User selects a company and submits a question.</li><li>Backend validates company access and records the query.</li><li>Azure OpenAI chooses database, rates endpoint, or both.</li><li>Database SQL is checked and scoped to the selected company, then run in a read-only transaction.</li><li>For rate questions, backend fetches the configured endpoint and generates an answer from retrieved content.</li><li>Results and chat history are returned to the UI.</li></ol></article>
       <article class="card"><h3>Upload a receipt</h3><ol><li>User uploads a PDF (maximum 10 MB).</li><li>Backend verifies the selected company and PDF, then sends it to OCR.</li><li>OCR service accepts 1–20 pages and extracts recognized text.</li><li>Azure OpenAI extracts receipt fields from OCR text.</li><li>PDF bytes are stored in PostgreSQL; extracted fields are shown for review.</li></ol></article>
@@ -84,7 +114,7 @@
     </div>
   </section>
 
-  <section><h2>Technology</h2>
+  <section><h2 id="technology" class="section-link">Technology</h2>
     <table><thead><tr><th>Area</th><th>Technology</th><th>Purpose</th></tr></thead><tbody>
       <tr><td>Frontend</td><td>React 19, TypeScript, Vite</td><td>Company selection, chat, query results, receipt upload and demo payment review.</td></tr>
       <tr><td>Web serving</td><td>Nginx, Docker</td><td>Serves the built frontend and proxies <code>/api</code> requests.</td></tr>
@@ -97,7 +127,7 @@
     </tbody></table>
   </section>
 
-  <section><h2>Run with Docker Compose</h2>
+  <section><h2 id="setup" class="section-link">Run with Docker Compose</h2>
     <p>Prerequisites: Docker with Compose, access to the PostgreSQL business database, Azure OpenAI credentials and deployment, and Python for the local OCR service.</p>
     <ol>
       <li>Create <code>backend/src/.env</code> with the required values. This file is intentionally local and should not be committed.</li>
@@ -140,7 +170,30 @@ npm run dev</code></pre>
   <section><h2>Security and operating notes</h2>
     <ul><li>Database questions execute inside a read-only transaction with a five-second statement timeout.</li><li>Generated database queries are restricted to SELECT and automatically scoped to the selected company.</li><li>Bank account details are masked in query output and receipt-related responses.</li><li>Receipt endpoint limit: 10 MB; OCR limit: 20 PDF pages.</li><li>Compose starts Typesense and the application containers; PostgreSQL remains an external service.</li><li>The configured rates URL is currently defined in the backend code. Update it there when changing the rate source or requested corridor.</li><li>This project is a financial data support interface. Demo payment confirmation does not perform a real transfer.</li></ul>
   </section>
-  <footer>Ask Your Data · Project README · Keep credentials out of source control.</footer>
+  <footer>Ask Your Data · Interactive project guide · Keep credentials out of source control.</footer>
 </main>
+<script>
+  document.querySelectorAll('[data-flow]').forEach(button => button.addEventListener('click', () => {
+    document.querySelectorAll('[data-flow]').forEach(tab => tab.setAttribute('aria-selected', String(tab === button)));
+    document.querySelectorAll('.workflow-panel').forEach(panel => panel.classList.toggle('active', panel.id === button.dataset.flow));
+  }));
+  document.querySelectorAll('.diagram .node').forEach(node => {
+    const explain = () => { document.getElementById('diagram-note').textContent = node.dataset.info; };
+    node.addEventListener('click', explain);
+    node.addEventListener('focus', explain);
+    node.addEventListener('keydown', event => { if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); explain(); } });
+  });
+  document.getElementById('theme-toggle').addEventListener('click', () => document.body.classList.toggle('dark'));
+  document.querySelectorAll('pre').forEach(block => {
+    const button = document.createElement('button');
+    button.type = 'button'; button.className = 'copy-button'; button.textContent = 'Copy command';
+    button.addEventListener('click', async () => {
+      await navigator.clipboard.writeText(block.innerText);
+      button.textContent = 'Copied';
+      setTimeout(() => { button.textContent = 'Copy command'; }, 1400);
+    });
+    block.before(button);
+  });
+</script>
 </body>
 </html>
