@@ -343,11 +343,11 @@ function publicErrorMessage(error: unknown): string {
     details.cause?.code === "EACCES" ||
     details.cause?.code === "ENETUNREACH"
   ) {
-    return "The backend cannot reach Azure OpenAI. ";
+    return "The backend cannot reach Azure OpenAI. Check the endpoint and network connection.";
   }
 
   if (status === 401 || status === 403) {
-    return "Azure OpenAI rejected the API key or endpoint credentials. ";
+    return "Azure OpenAI rejected the API key or endpoint credentials.";
   }
   if (status === 404) {
     return "Azure OpenAI could not find the configured deployment. Check the deployment name and endpoint.";
