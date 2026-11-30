@@ -1,0 +1,6 @@
+{
+  "dependencies": {
+    "@langchain/core": "^1.5.1",
+    "@langchain/openai": "^1.8.5"
+  }
+}

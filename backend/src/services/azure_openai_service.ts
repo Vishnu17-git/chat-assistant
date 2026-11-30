@@ -1,25 +1,19 @@
-﻿import { env } from "../config/env.js";
+﻿import { ChatOpenAI } from "@langchain/openai";
+import { env } from "../config/env.js";
 import { expandQuestionWithTypesense } from "./typesense_service.js";
 
 type AzureOpenAiMessage = { role: "system" | "user"; content: string };
-type AzureOpenAiResponse = {
-  model?: string;
-  usage?: {
-    prompt_tokens?: number;
-    completion_tokens?: number;
-    total_tokens?: number;
-  };
-  finish_reason?: string;
-  choices?: Array<{
-    finish_reason?: string | null;
-    native_finish_reason?: string | null;
-    message?: {
-      content?: string | Array<{ type?: string; text?: string }> | null;
-      refusal?: string | null;
-    };
-  }>;
-  error?: { message?: string; code?: string | number };
-};
+function azureOpenAiBaseUrl(endpointBase: string): string {
+  const configuredEndpoint = new URL(endpointBase);
+  const configuredPath = configuredEndpoint.pathname.replace(/\/+$/, "");
+  const isDeploymentUrl = /\/openai\/deployments\/[^/]+\/chat\/completions$/i.test(configuredPath);
+  const apiRoot = isDeploymentUrl
+    ? `${configuredEndpoint.origin}/openai/v1`
+    : configuredPath.endsWith("/openai/v1")
+      ? `${configuredEndpoint.origin}${configuredPath}`
+      : `${configuredEndpoint.origin}${configuredPath}/openai/v1`;
+  return `${apiRoot}/`;
+}
 
 async function azureOpenAiChat(
   messages: AzureOpenAiMessage[],
@@ -33,69 +27,49 @@ async function azureOpenAiChat(
   if (!endpointBase) throw new Error("Set the Azure OpenAI endpoint in backend/src/.env.");
   if (!deployment) throw new Error("Set the required Azure OpenAI deployment name in backend/src/.env.");
 
-  let response: Response;
   try {
-    const configuredEndpoint = new URL(endpointBase);
-    const configuredPath = configuredEndpoint.pathname.replace(/\/+$/, "");
-    const isDeploymentUrl = /\/openai\/deployments\/[^/]+\/chat\/completions$/i.test(configuredPath);
-    const apiRoot = isDeploymentUrl
-      ? `${configuredEndpoint.origin}/openai/v1`
-      : configuredPath.endsWith("/openai/v1")
-        ? `${configuredEndpoint.origin}${configuredPath}`
-        : `${configuredEndpoint.origin}${configuredPath}/openai/v1`;
-    const endpoint = `${apiRoot}/chat/completions${env.azureOpenAiApiVersion ? `?api-version=${encodeURIComponent(env.azureOpenAiApiVersion)}` : ""}`;
-    response = await fetch(endpoint, {
-      method: "POST",
-      headers: {
-        "api-key": apiKey,
-        "Content-Type": "application/json",
+    const model = new ChatOpenAI({
+      model: deployment,
+      apiKey,
+      timeout: 60_000,
+      maxRetries: 0,
+      modelKwargs: { max_completion_tokens: maxTokens },
+      configuration: {
+        baseURL: azureOpenAiBaseUrl(endpointBase),
+        defaultHeaders: { "api-key": apiKey },
+        ...(env.azureOpenAiApiVersion ? { defaultQuery: { "api-version": env.azureOpenAiApiVersion } } : {}),
       },
-      body: JSON.stringify({
-        model: deployment,
-        messages,
-        max_completion_tokens: maxTokens,
-      }),
-      signal: AbortSignal.timeout(60_000),
     });
-  } catch (error) {
-    const message = error instanceof Error ? error.message : "connection failed";
-    throw new Error(`Azure OpenAI request failed: ${message}`);
-  }
+    const langchainMessages = messages.map(({ role, content }) => [role, content] as ["system" | "user", string]);
+    const message = await model.invoke(langchainMessages);
 
-  const rawPayload = await response.text();
-  let payload: AzureOpenAiResponse = {};
-  try {
-    payload = JSON.parse(rawPayload) as AzureOpenAiResponse;
-  } catch {
-    if (!response.ok) {
-      throw new Error(`Azure OpenAI returned HTTP ${response.status}${rawPayload.trim() ? `: ${rawPayload.slice(0, 300)}` : " with an empty response body."}`);
+    const usage = message.usage_metadata;
+    if (usage) {
+      console.info("Azure OpenAI token usage:", {
+        deployment,
+        promptTokens: usage.input_tokens,
+        completionTokens: usage.output_tokens,
+        totalTokens: usage.total_tokens,
+      });
     }
-  }
-  if (!response.ok) throw new Error(payload.error?.message || `Azure OpenAI returned HTTP ${response.status}.`);
 
-  if (payload.usage) {
-    console.info("Azure OpenAI token usage:", {
-      deployment,
-      promptTokens: payload.usage.prompt_tokens,
-      completionTokens: payload.usage.completion_tokens,
-      totalTokens: payload.usage.total_tokens,
-    });
+    const content = message.content;
+    const text = typeof content === "string"
+      ? content
+      : Array.isArray(content)
+        ? content.map((part) => typeof part === "string" ? part : "text" in part && typeof part.text === "string" ? part.text : "").join("")
+        : "";
+    if (!text.trim()) {
+      const reason = String(message.response_metadata.finish_reason ?? "unknown");
+      const refusal = typeof message.additional_kwargs.refusal === "string" ? message.additional_kwargs.refusal : "";
+      if (allowEmpty && reason === "stop") return "";
+      throw new Error(`Azure OpenAI returned no text (finish reason: ${reason}, deployment: ${deployment}${refusal ? `, refusal: ${refusal}` : ""}).`);
+    }
+    return text.trim();
+  } catch (error) {
+    const detail = error instanceof Error ? error.message : "connection failed";
+    throw new Error(`Azure OpenAI request failed: ${detail}`);
   }
-
-  const content = payload.choices?.[0]?.message?.content;
-  const text = typeof content === "string"
-    ? content
-    : Array.isArray(content)
-      ? content.map((part) => part.text ?? "").join("")
-      : "";
-  if (!text.trim()) {
-    const choice = payload.choices?.[0];
-    const reason = choice?.native_finish_reason || choice?.finish_reason || payload.finish_reason || "unknown";
-    const refusal = choice?.message?.refusal;
-    if (allowEmpty && reason === "stop") return "";
-    throw new Error(`Azure OpenAI returned no text (finish reason: ${reason}${payload.model ? `, model: ${payload.model}` : `, deployment: ${deployment}`}${refusal ? `, refusal: ${refusal}` : ""}).`);
-  }
-  return text.trim();
 }
 
 async function generateModelContent(input: {
