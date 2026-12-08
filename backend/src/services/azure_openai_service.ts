@@ -15,38 +15,40 @@ function azureOpenAiBaseUrl(endpointBase: string): string {
   return `${apiRoot}/`;
 }
 
+export function createAzureOpenAiModel(maxTokens: number): ChatOpenAI {
+  if (!env.azureOpenAiApiKey) throw new Error("Set the Azure OpenAI API key in backend/src/.env.");
+  if (!env.azureOpenAiEndpoint) throw new Error("Set the Azure OpenAI endpoint in backend/src/.env.");
+  if (!env.azureOpenAiChatDeployment) throw new Error("Set the required Azure OpenAI deployment name in backend/src/.env.");
+
+  return new ChatOpenAI({
+    model: env.azureOpenAiChatDeployment,
+    apiKey: env.azureOpenAiApiKey,
+    timeout: 60_000,
+    maxRetries: 0,
+    modelKwargs: { max_completion_tokens: maxTokens },
+    configuration: {
+      baseURL: azureOpenAiBaseUrl(env.azureOpenAiEndpoint),
+      defaultHeaders: { "api-key": env.azureOpenAiApiKey },
+      ...(env.azureOpenAiApiVersion ? { defaultQuery: { "api-version": env.azureOpenAiApiVersion } } : {}),
+    },
+  });
+}
+
 async function azureOpenAiChat(
   messages: AzureOpenAiMessage[],
   maxTokens: number,
   allowEmpty = false,
-  deployment = env.azureOpenAiChatDeployment,
-  endpointBase = env.azureOpenAiEndpoint,
-  apiKey = env.azureOpenAiApiKey,
 ): Promise<string> {
-  if (!apiKey) throw new Error("Set the Azure OpenAI API key in backend/src/.env.");
-  if (!endpointBase) throw new Error("Set the Azure OpenAI endpoint in backend/src/.env.");
-  if (!deployment) throw new Error("Set the required Azure OpenAI deployment name in backend/src/.env.");
+  const model = createAzureOpenAiModel(maxTokens);
 
   try {
-    const model = new ChatOpenAI({
-      model: deployment,
-      apiKey,
-      timeout: 60_000,
-      maxRetries: 0,
-      modelKwargs: { max_completion_tokens: maxTokens },
-      configuration: {
-        baseURL: azureOpenAiBaseUrl(endpointBase),
-        defaultHeaders: { "api-key": apiKey },
-        ...(env.azureOpenAiApiVersion ? { defaultQuery: { "api-version": env.azureOpenAiApiVersion } } : {}),
-      },
-    });
     const langchainMessages = messages.map(({ role, content }) => [role, content] as ["system" | "user", string]);
     const message = await model.invoke(langchainMessages);
 
     const usage = message.usage_metadata;
     if (usage) {
       console.info("Azure OpenAI token usage:", {
-        deployment,
+        deployment: env.azureOpenAiChatDeployment,
         promptTokens: usage.input_tokens,
         completionTokens: usage.output_tokens,
         totalTokens: usage.total_tokens,
@@ -63,7 +65,7 @@ async function azureOpenAiChat(
       const reason = String(message.response_metadata.finish_reason ?? "unknown");
       const refusal = typeof message.additional_kwargs.refusal === "string" ? message.additional_kwargs.refusal : "";
       if (allowEmpty && reason === "stop") return "";
-      throw new Error(`Azure OpenAI returned no text (finish reason: ${reason}, deployment: ${deployment}${refusal ? `, refusal: ${refusal}` : ""}).`);
+      throw new Error(`Azure OpenAI returned no text (finish reason: ${reason}, deployment: ${env.azureOpenAiChatDeployment}${refusal ? `, refusal: ${refusal}` : ""}).`);
     }
     return text.trim();
   } catch (error) {

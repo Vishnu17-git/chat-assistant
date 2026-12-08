@@ -1,9 +1,11 @@
 import { Client, InMemoryTransport } from "@modelcontextprotocol/client";
 import { createDatabaseMcpServer } from "./database_server.js";
 import { normalizeText } from "../utils/text_normalizer.js";
+import { createAzureOpenAiModel } from "../services/azure_openai_service.js";
 
 const client = new Client({ name: "question-api", version: "1.0.0" });
 let connectPromise: Promise<void> | undefined;
+let toolsPromise: ReturnType<Client["listTools"]> | undefined;
 
 async function connect(): Promise<void> {
   const server = createDatabaseMcpServer();
@@ -23,9 +25,43 @@ export async function askDatabaseAndWebThroughMcp(question: string, companyId: s
   connectPromise ??= connect();
   await connectPromise;
 
+  toolsPromise ??= client.listTools();
+  const { tools } = await toolsPromise;
+  if (tools.length === 0) throw new Error("The MCP server did not provide any tools.");
+
+  const availableToolNames = new Set(tools.map((tool) => tool.name));
+  const modelTools = tools.map((tool) => ({
+    type: "function" as const,
+    function: {
+      name: tool.name,
+      description: tool.description ?? "",
+      parameters: tool.inputSchema,
+    },
+  }));
+  const response = await createAzureOpenAiModel(3000).bindTools(modelTools).invoke([
+    ["system", "You are a tool-using financial data assistant. For questions about company records, transactions, beneficiaries, payment rates, or FX, call an available tool. Do not answer data questions from memory. The backend supplies the trusted company ID; do not choose or change it. If the request is unrelated to these sources, reply exactly: Irrelevant question."],
+    ["user", question],
+  ]);
+  const usage = response.usage_metadata;
+  if (usage) {
+    console.info("Azure OpenAI MCP tool-selection token usage:", {
+      promptTokens: usage.input_tokens,
+      completionTokens: usage.output_tokens,
+      totalTokens: usage.total_tokens,
+    });
+  }
+
+  const toolCall = response.tool_calls?.find(({ name }) => availableToolNames.has(name));
+  if (!toolCall) {
+    const text = typeof response.content === "string" ? response.content.trim() : "";
+    if (text.toLowerCase() === "irrelevant question") throw new Error("Irrelevant question");
+    throw new Error("The AI client did not select an MCP tool for this request.");
+  }
+
+  // The model provides query arguments, but company authorization stays in backend context.
   const result = await client.callTool({
-    name: "ask_database_and_web",
-    arguments: { question, companyId },
+    name: toolCall.name,
+    arguments: { ...toolCall.args, question, companyId },
   });
   const textResult = result.content.find((part) => part.type === "text");
   if (result.isError || textResult?.type !== "text") {

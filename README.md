@@ -44,10 +44,12 @@ The frontend is served by Nginx, which forwards API requests to the Express back
 
 1. The user selects a company and submits a question.
 2. The backend checks the company and records the query.
-3. Azure OpenAI plans whether the answer needs business records, the rates endpoint, or both.
-4. Database queries are validated, scoped to the selected company, and run in a read-only transaction.
+3. The Azure OpenAI MCP client discovers the available tools and chooses whether to invoke the question workflow.
+4. The MCP tool plans whether the answer needs business records, the rates endpoint, or both. Database queries are validated, scoped to the selected company, and run in a read-only transaction.
 5. When rates are needed, the backend fetches the configured endpoint and generates an answer from the retrieved data.
 6. The answer and chat history are returned to the frontend.
+
+The Azure OpenAI tool-selection request is an additional model call. MCP provides the tool interface; it does not inherently reduce token use.
 
 ### Upload a receipt
 
@@ -69,10 +71,10 @@ Chat history can be loaded, edited, deleted, or cleared for a company. Bank deta
 | Web serving | Nginx, Docker | Serves the frontend and proxies API requests |
 | Backend | Node.js 24, Express 5, TypeScript | API routes, validation, orchestration, and company scoping |
 | Database | PostgreSQL, node-postgres | Business data, chat history, query log, and uploaded PDFs |
-| Language model | Azure OpenAI | Question planning, SQL generation, receipt extraction, and answers |
+| Language model | Azure OpenAI | MCP tool selection, question planning, SQL generation, receipt extraction, and answers |
 | Search helper | Typesense | Synonym expansion for user questions |
 | OCR | Python, FastAPI, PaddleOCR, PyMuPDF | Reads receipt PDFs and returns recognized text |
-| Tool orchestration | Model Context Protocol (MCP) | Coordinates the database and webpage question workflow |
+| Tool orchestration | Model Context Protocol (MCP) | Advertises the question workflow to the Azure OpenAI MCP client |
 
 ## Getting started
 
@@ -162,6 +164,6 @@ Start PostgreSQL, Typesense, and the OCR service separately. Configure the Vite 
 | `frontend/` | React chat interface and Vite configuration |
 | `backend/src/routes/` | Express API routes for queries, history, and receipt uploads |
 | `backend/src/services/` | PostgreSQL, Azure OpenAI, Typesense, and webpage integrations |
-| `backend/src/mcp/` | MCP server and client orchestration |
+| `backend/src/mcp/` | MCP tool server and Azure OpenAI client orchestration |
 | `ocr_service/` | FastAPI PDF OCR service |
 | `compose.yaml` | Local frontend, backend, and Typesense services |

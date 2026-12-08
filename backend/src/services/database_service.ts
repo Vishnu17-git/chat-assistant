@@ -80,7 +80,7 @@ export async function recordCompanyQuery(companyId: string, question: string): P
   await pool.query(
     `INSERT INTO public.chat_assist (company_name, company_queries)
      VALUES ($1, $2)`,
-    [companyName, question],
+    [companyName, question]
   );
 }
 
