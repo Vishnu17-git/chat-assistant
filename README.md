@@ -13,6 +13,7 @@ Ask Your Data is a company-scoped financial support assistant. Users select a co
 - [Environment variables](#environment-variables)
 - [Security and limitations](#security-and-limitations)
 - [Project structure](#project-structure)
+- [Knowledge graph (graphify)](#knowledge-graph-graphify)
 
 ## Features
 
@@ -167,3 +168,24 @@ Start PostgreSQL, Typesense, and the OCR service separately. Configure the Vite 
 | `backend/src/mcp/` | MCP tool server and Azure OpenAI client orchestration |
 | `ocr_service/` | FastAPI PDF OCR service |
 | `compose.yaml` | Local frontend, backend, and Typesense services |
+| `graphify-out/` | Generated knowledge graph of the codebase (see below) |
+
+## Knowledge graph (graphify)
+
+A [graphify](https://github.com/safishamsi/graphify) knowledge graph of this repository is generated in `graphify-out/`. It covers the code (AST), the Markdown docs, and the architecture diagram: 351 nodes, 479 edges, 16 communities.
+
+| File | Purpose |
+| --- | --- |
+| `graphify-out/GRAPH_REPORT.md` | Plain-language summary: central nodes, communities, suggested questions |
+| `graphify-out/graph.html` | Interactive graph; open it in a browser |
+| `graphify-out/graph.json` | Queryable graph data |
+
+Query it from the repository root:
+
+```sh
+graphify query "how does a question reach the database?"
+graphify path "query_routes.ts" "database_server.ts"
+graphify explain "scopeQueryToCompany"
+```
+
+After changing code, refresh the graph with `graphify update .`. It is AST-only and needs no API key. The graph does not yet include `AGENTS.md`, `frontend/index.html`, `ocr_service/requirements.txt`, or the image assets.

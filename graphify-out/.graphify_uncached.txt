@@ -1,0 +1,14 @@
+C:\Users\v1hnu\OneDrive\Desktop\New folder\AGENTS.md
+C:\Users\v1hnu\OneDrive\Desktop\New folder\DOCKER.md
+C:\Users\v1hnu\OneDrive\Desktop\New folder\README.md
+C:\Users\v1hnu\OneDrive\Desktop\New folder\docs\query-flowgraph.md
+C:\Users\v1hnu\OneDrive\Desktop\New folder\frontend\README.md
+C:\Users\v1hnu\OneDrive\Desktop\New folder\frontend\index.html
+C:\Users\v1hnu\OneDrive\Desktop\New folder\ocr_service\README.md
+C:\Users\v1hnu\OneDrive\Desktop\New folder\ocr_service\requirements.txt
+C:\Users\v1hnu\OneDrive\Desktop\New folder\architecture.drawio.png
+C:\Users\v1hnu\OneDrive\Desktop\New folder\frontend\public\favicon.svg
+C:\Users\v1hnu\OneDrive\Desktop\New folder\frontend\public\icons.svg
+C:\Users\v1hnu\OneDrive\Desktop\New folder\frontend\src\assets\hero.png
+C:\Users\v1hnu\OneDrive\Desktop\New folder\frontend\src\assets\react.svg
+C:\Users\v1hnu\OneDrive\Desktop\New folder\frontend\src\assets\vite.svg
